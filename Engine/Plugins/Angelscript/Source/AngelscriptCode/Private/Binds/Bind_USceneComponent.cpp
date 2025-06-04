@@ -118,6 +118,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 
 		void operator delete (void *) {}
 
+		FScriptScopedMovementUpdate(USceneComponent* Component)
+            : FScopedMovementUpdate(Component)
+        {}
+
 		~FScriptScopedMovementUpdate() {}
 	};
 

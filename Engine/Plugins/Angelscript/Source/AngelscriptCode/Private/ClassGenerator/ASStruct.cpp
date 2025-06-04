@@ -166,8 +166,8 @@ struct FASStructOps : UASStruct::ICppStructOps
 		return true;
 	}
 
-	virtual bool Serialize(FArchive& Ar, void *Data) { return false; }
-	virtual bool Serialize(FStructuredArchive::FSlot Slot, void *Data) { return false; }
+	virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) { return false; }
+	virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) { return false; }
 	virtual void PostSerialize(const FArchive& Ar, void *Data) {}
 
 	virtual bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) { return false; }
@@ -212,14 +212,14 @@ struct FASStructOps : UASStruct::ICppStructOps
 	virtual void ClearIntrusiveOptionalValue(void* Data) const override {}
 	virtual bool IsIntrusiveOptionalSafeForGC() const override { return false; }
 
-	EPropertyVisitorControlFlow Visit(FPropertyVisitorPath& Path, const FPropertyVisitorData& InData, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorPath& /*Path*/, const FPropertyVisitorData& /*Data*/)> InFunc) const override
+	virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc) const override
 	{
 		if (!Struct)
 		{
 			return EPropertyVisitorControlFlow::StepOver;
 		}
 
-		return Struct->Visit(Path, InData, InFunc);
+		return Struct->Visit(Context, InFunc);
 	}
 
 	void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const override

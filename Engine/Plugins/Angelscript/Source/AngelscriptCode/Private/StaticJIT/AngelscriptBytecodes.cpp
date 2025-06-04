@@ -6303,7 +6303,7 @@ FString FAngelscriptBytecode::GetInstrDebugString(asDWORD* BC)
 		case asBC_ADDIf:
 		case asBC_SUBIf:
 		case asBC_MULIf:
-			Out += FString::Printf(TEXT("v%d, v%d, %d"), asBC_SWORDARG0(BC), asBC_SWORDARG1(BC), asBC_FLOATARG(BC+1));
+			Out += FString::Printf(TEXT("v%d, v%d, %f"), asBC_SWORDARG0(BC), asBC_SWORDARG1(BC), asBC_FLOATARG(BC+1));
 			break;
 		default:
 			Out += FString::Printf(TEXT("v%d, v%d, %d"), asBC_SWORDARG0(BC), asBC_SWORDARG1(BC), asBC_INTARG(BC+1));

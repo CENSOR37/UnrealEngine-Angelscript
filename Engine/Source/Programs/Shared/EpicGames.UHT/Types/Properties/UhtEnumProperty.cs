@@ -365,7 +365,7 @@ namespace EpicGames.UHT.Types
 // AS FIX (LV): Angelscript support
 			if (enumObj != null)
 			{
-				UhtByteProperty byteProp = new UhtByteProperty(propertySettings, enumObj);
+				UhtByteProperty byteProp = new UhtByteProperty(args.PropertySettings, enumObj);
 				byteProp.AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.CppEnumAsByte;
 				return byteProp;
 			}

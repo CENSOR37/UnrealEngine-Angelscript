@@ -107,7 +107,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionQueryParams_Late(FAn
 	FCollisionQueryParams_.Method("void AddIgnoredActor(const uint32 InIgnoreActorID)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredActor, (const uint32)));
 	FCollisionQueryParams_.Method("void AddIgnoredActors(const TArray<AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredActors, (const TArray<AActor*>&)));
 	FCollisionQueryParams_.Method("void AddIgnoredActors(const TArray<const AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredActors, (const TArray<const AActor*>&)));
-	FCollisionQueryParams_.Method("void AddIgnoredComponent(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FCollisionQueryParams, AddIgnoredComponent));
+	FCollisionQueryParams_.Method("void AddIgnoredComponent(const UPrimitiveComponent InIgnoreComponent)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredComponent, (const UPrimitiveComponent*)));
 	FCollisionQueryParams_.Method("void AddIgnoredComponents(const TArray<UPrimitiveComponent>& InIgnoreComponents)", METHODPR_TRIVIAL(void, FCollisionQueryParams, AddIgnoredComponents, (const TArray<UPrimitiveComponent*>&)));
 	FCollisionQueryParams_.Method("void AddIgnoredComponent_LikelyDuplicatedRoot(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FCollisionQueryParams, AddIgnoredComponent_LikelyDuplicatedRoot));
 	FCollisionQueryParams_.Method("FString ToString() const", METHOD_TRIVIAL(FCollisionQueryParams, ToString));
@@ -246,7 +246,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FComponentQueryParams_Late(FAn
 	FComponentQueryParams_.Method("void AddIgnoredActor(const uint32 InIgnoreActorID)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActor, (const uint32)));
 	FComponentQueryParams_.Method("void AddIgnoredActors(const TArray<AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActors, (const TArray<AActor*>&)));
 	FComponentQueryParams_.Method("void AddIgnoredActors(const TArray<const AActor>& InIgnoreActors)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredActors, (const TArray<const AActor*>&)));
-	FComponentQueryParams_.Method("void AddIgnoredComponent(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FComponentQueryParams, AddIgnoredComponent));
+	FComponentQueryParams_.Method("void AddIgnoredComponent(const UPrimitiveComponent InIgnoreComponent)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredComponent, (const UPrimitiveComponent*)));
 	FComponentQueryParams_.Method("void AddIgnoredComponents(const TArray<UPrimitiveComponent>& InIgnoreComponents)", METHODPR_TRIVIAL(void, FComponentQueryParams, AddIgnoredComponents, (const TArray<UPrimitiveComponent*>&)));
 	FComponentQueryParams_.Method("void AddIgnoredComponent_LikelyDuplicatedRoot(const UPrimitiveComponent InIgnoreComponent)", METHOD_TRIVIAL(FComponentQueryParams, AddIgnoredComponent_LikelyDuplicatedRoot));
 	FComponentQueryParams_.Method("FString ToString() const", METHOD_TRIVIAL(FComponentQueryParams, ToString));

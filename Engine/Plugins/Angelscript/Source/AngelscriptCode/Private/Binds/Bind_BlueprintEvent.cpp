@@ -511,7 +511,7 @@ void BindBlueprintEvent(
 
 	if (Signature.bStaticInScript)
 	{
-		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->ClassDefaultObject;
+		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->GetDefaultObject(false);
 
 		FAngelscriptBinds::FNamespace Namespace(Signature.ClassName);
 		int32 FunctionId = FAngelscriptBinds::BindGlobalFunctionDirect(Signature.Declaration,
@@ -520,7 +520,7 @@ void BindBlueprintEvent(
 	}
 	else if (Signature.bStaticInUnreal)
 	{
-		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->ClassDefaultObject;
+		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->GetDefaultObject(false);
 
 		Sig->MixinType = FAngelscriptTypeUsage();
 		Sig->MixinType.Type = InType;

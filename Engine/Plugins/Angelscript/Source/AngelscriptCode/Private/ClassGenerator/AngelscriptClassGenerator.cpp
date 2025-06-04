@@ -3311,7 +3311,7 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 			// Copy some flags we need from the parent
 			NewFunction->FunctionFlags |= (ParentFunction->FunctionFlags & (FUNC_FuncInherit | FUNC_Public | FUNC_Protected | FUNC_Private | FUNC_BlueprintPure | FUNC_HasOutParms));
 #if WITH_EDITOR
-			UMetaData::CopyMetadata(ParentFunction, NewFunction);
+			FMetaData::CopyMetadata(ParentFunction, NewFunction);
 
 			if (!NewFunction->bIsNoOp)
 				NewFunction->RemoveMetaData(FUNCMETA_ScriptNoOp);
@@ -3516,7 +3516,7 @@ static const TArray<FName> InheritedMetaData = {
 static const FName NAME_IgnoreCategoryKeywords("IgnoreCategoryKeywordsInSubclasses");
 void FAngelscriptClassGenerator::CopyClassInheritedMetaData(UClass* SuperClass, UClass* NewClass)
 {
-	auto* SuperMeta = UMetaData::GetMapForObject(SuperClass);
+	auto* SuperMeta = FMetaData::GetMapForObject(SuperClass);
 	if (SuperMeta != nullptr)
 	{
 		// Need to copy, because calling SetMetaData could invalidate the SuperMeta pointer,

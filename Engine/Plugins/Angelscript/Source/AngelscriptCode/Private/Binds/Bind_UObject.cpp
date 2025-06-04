@@ -456,16 +456,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 			Redirector->DestinationObject = ExistingObject;
 
 			// Add metadata so the script can be located
-			if (AssetsPackage->HasMetaData())
-			{
-				FString Filename;
-				int LineNumber;
+			FString Filename;
+			int LineNumber;
 
-				FAngelscriptManager::GetAngelscriptExecutionFileAndLine(Filename, LineNumber);
+			FAngelscriptManager::GetAngelscriptExecutionFileAndLine(Filename, LineNumber);
 
-				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
-				AssetsPackage->GetMetaData()->SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
-			}
+			AssetsPackage->GetMetaData().SetValue(ExistingObject, TEXT("ScriptAssetFilename"), *Filename);
+			AssetsPackage->GetMetaData().SetValue(ExistingObject, TEXT("ScriptAssetLineNumber"), *FString::Printf(TEXT("%d"), LineNumber));
 #endif
 
 #if AS_CAN_HOTRELOAD

@@ -1018,9 +1018,6 @@ static FString ApplyFormatInteger(T Number, const FString& Specifier)
 				OutStr += FString::Printf(TEXT("%d"), AbsValue);
 		}
 	break;
-	case 'o':
-		OutStr += FString::Printf(TEXT("%o"), UnsignedValue);
-	break;
 	case 'x':
 		OutStr += FString::Printf(TEXT("%x"), UnsignedValue);
 	break;
@@ -1098,9 +1095,6 @@ static FString ApplyFormatFloat(T Number, const FString& Specifier)
 	case 'e':
 		OutStr += FString::Printf(TEXT("%e"), AbsValue);
 	break;
-	case 'E':
-		OutStr += FString::Printf(TEXT("%E"), AbsValue);
-	break;
 	case 'n':
 		bInsertCommas = true;
 		// Fallthrough to 'g'
@@ -1114,18 +1108,6 @@ static FString ApplyFormatFloat(T Number, const FString& Specifier)
 		else
 		{
 			OutStr += FString::Printf(TEXT("%g"), AbsValue);
-		}
-	break;
-	case 'G':
-		if (Spec.Precision.Len() != 0)
-		{
-			int32 Precision = 0;
-			LexFromString(Precision, *Spec.Precision);
-			OutStr += FString::Printf(TEXT("%.*G"), Precision, AbsValue);
-		}
-		else
-		{
-			OutStr += FString::Printf(TEXT("%G"), AbsValue);
 		}
 	break;
 	case '%':

@@ -7,7 +7,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 
-const TCHAR COVERAGE_HTML_HEAD[] = TEXT(
+constexpr TCHAR COVERAGE_HTML_HEAD[] = TEXT(
 	"<html>\n"
 	"<head>\n"
 	"<style>\n"
@@ -18,7 +18,7 @@ const TCHAR COVERAGE_HTML_HEAD[] = TEXT(
 	"<body>\n"
 	"<pre>\n\n");
 
-const TCHAR COVERAGE_HTML_FOOTER[] = TEXT(
+constexpr TCHAR COVERAGE_HTML_FOOTER[] = TEXT(
 	"</pre>\n"
 	"</html>\n");
 
@@ -121,7 +121,7 @@ FCoverageCounts ComputeCoverage(FCoverageNode& Node)
 	return Node.Counts;
 }
 
-const TCHAR COVERAGE_SUMMARY_HTML_HEAD[] = TEXT(
+constexpr TCHAR COVERAGE_SUMMARY_HTML_HEAD[] = TEXT(
 	"<html>\n"
 	"<head>\n"
 	"<style>\n"
@@ -149,7 +149,7 @@ const TCHAR COVERAGE_SUMMARY_HTML_HEAD[] = TEXT(
 	"<table>"
 	"  <tr><th>File/Directory</th><th>Lines Covered</th></tr>\n");
 
-const TCHAR COVERAGE_SUMMARY_HTML_FOOTER[] = TEXT(
+constexpr TCHAR COVERAGE_SUMMARY_HTML_FOOTER[] = TEXT(
 	"</table>\n"
 	"<p><small>Generated at: %s</small></p>\n"    // <--- Current date
 	"</html>\n");

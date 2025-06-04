@@ -69,8 +69,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrde
 
 		FAngelscriptBinds::BindGlobalFunction("FGuid NewGuid()", FUNC_TRIVIAL(FGuid::NewGuid));
 
-		FAngelscriptBinds::BindGlobalFunction("bool Parse(const FString& GuidString, FGuid& OutGuid)", FUNC_TRIVIAL(FGuid::Parse));
+		FAngelscriptBinds::BindGlobalFunction("bool Parse(const FString& GuidString, FGuid& OutGuid)", FUNCPR_TRIVIAL(bool, FGuid::Parse, (const FString&, FGuid&)));
 
-		FAngelscriptBinds::BindGlobalFunction("bool ParseExact(const FString& GuidString, EGuidFormats Format, FGuid& OutGuid)", FUNC_TRIVIAL(FGuid::ParseExact));
+		FAngelscriptBinds::BindGlobalFunction("bool ParseExact(const FString& GuidString, EGuidFormats Format, FGuid& OutGuid)", FUNCPR_TRIVIAL(bool, FGuid::ParseExact, (const FString&, EGuidFormats, FGuid&)));
 	}
 });

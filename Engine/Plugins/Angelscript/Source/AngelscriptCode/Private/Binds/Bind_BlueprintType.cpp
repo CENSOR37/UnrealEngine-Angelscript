@@ -673,7 +673,7 @@ static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, U
 
 	// Bind the static class global variable used for direct type access
 	{
-		FString Decl = FString::Printf(TEXT("const TSubclassOf<UObject> __StaticType_%s"), *TypeName, *TypeName);
+		FString Decl = FString::Printf(TEXT("const TSubclassOf<UObject> __StaticType_%s"), *TypeName);
 		TSubclassOf<UObject>* ClassValue = new TSubclassOf<UObject>(Class);
 		FAngelscriptBinds::BindGlobalVariable(Decl, ClassValue);
 	}

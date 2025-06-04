@@ -101,10 +101,10 @@ bool MakePathRelativeTo_IgnoreCase(FString& InPath, const TCHAR* InRelativeTo);
 asIScriptContext* AngelscriptRequestContext(asIScriptEngine* Engine, void* Data);
 void AngelscriptReturnContext(asIScriptEngine* Engine, asIScriptContext* Context, void* Data);
 
-#if WITH_EDITOR && ENGINE_MAJOR_VERSION >= 5
+#if WITH_EDITOR
 void AngelscriptResolveObjectPtr(void** PointerToObjectPtr)
 {
-	((FObjectPtr*)PointerToObjectPtr)->Get();
+	UObject* Object = ((FObjectPtr*)PointerToObjectPtr)->Get();
 }
 #endif
 

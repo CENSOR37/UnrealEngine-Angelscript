@@ -291,7 +291,7 @@ public:
 		const FString& AssertMessage, const FString& CustomMessage, const T Value)
 	{
 		FString ErrorMessage = FString::Printf(
-			TEXT("%s::%s\n%s\n Got %s\nIn: %s"),
+			TEXT("%s::%s\n%s\n Got %s"),
 			*TestNamespace, *TestFunctionName, *AssertMessage, *ToString(Value));
 
 		if (!CustomMessage.IsEmpty())
