@@ -2754,6 +2754,12 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 		}
 #endif
 	}
+	else
+	{
+		FAngelscriptCompilationDelegate& ReloadErrorsDelegate = FAngelscriptCodeModule::GetReloadHadErrors();
+		if (ReloadErrorsDelegate.IsBound())
+			ReloadErrorsDelegate.Broadcast();
+	}
 
 	if (CompileType != ECompileType::Initial
 		&& Result != ECompileResult::FullyHandled)

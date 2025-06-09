@@ -55,6 +55,12 @@ FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetPostCompile()
 	return Delegate;
 }
 
+FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetReloadHadErrors()
+{
+	static FAngelscriptCompilationDelegate Delegate;
+	return Delegate;
+}
+
 FAngelscriptCompilationDelegate& FAngelscriptCodeModule::GetOnInitialCompileFinished()
 {
 	static FAngelscriptCompilationDelegate Delegate;
