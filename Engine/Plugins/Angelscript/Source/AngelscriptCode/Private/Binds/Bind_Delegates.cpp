@@ -613,12 +613,15 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	Delegate_.Method("FName GetFunctionName() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetFunctionName)); 
 
 	Delegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Clear));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::BindUFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	BindDelegateEvent(Delegate_, Function, false, false);
 }
@@ -1022,9 +1025,11 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
 	Delegate_.Constructor(CopyDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::CopyConstruct));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
 	Delegate_.Method(AssignDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Assign));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 }
 
 void FAngelscriptMulticastDelegateOperations::AddUFunction(FMulticastScriptDelegate* Delegate, asCScriptFunction* Function, UObject* InObject, const FName& InFunctionName)
@@ -1104,13 +1109,19 @@ void DeclareMulticastDelegateOperations(UDelegateFunction* Function)
 	auto Delegate_ = FAngelscriptBinds::ExistingClass(Type->GetAngelscriptTypeName());
 
 	Delegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::IsBound));
+
 	Delegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Clear));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void AddUFunction(const UObject Object, const FName& FunctionName)", FUNC(FAngelscriptMulticastDelegateOperations::AddUFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Unbind));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
+
 	Delegate_.Method("void UnbindObject(UObject Object)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::UnbindObject));
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	BindDelegateEvent(Delegate_, Function, true, false);
 }
@@ -1222,6 +1233,7 @@ void DeclareSparseDelegate(USparseDelegateFunction* Function)
 	{
 		new(Delegate) FSparseDelegate();
 	});
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Destructor("void f()", [](FSparseDelegate* Delegate)
 	{
@@ -1286,9 +1298,11 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 		Delegate->__Internal_Clear(OwningObject, SparseDelegateFunc->DelegateName);
 	}, Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void AddUFunction(UObject Object, const FName& FunctionName)", AddSparseDelegateUFunction, Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void Unbind(UObject Object, const FName& FunctionName)",
 	[](FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* Object, const FName& InFunctionName)
@@ -1305,6 +1319,7 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 
 	}, Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	Delegate_.Method("void UnbindObject(UObject Object)",
 	[](FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* Object, const FName& InFunctionName)
@@ -1317,6 +1332,7 @@ void DeclareSparseDelegateOperations(USparseDelegateFunction* Function)
 		FSparseDelegateStorage::RemoveAll(OwningObject, SparseDelegateFunc->DelegateName, Object);
 	}, Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 	BindDelegateEvent(Delegate_, Function, true, true);
 }

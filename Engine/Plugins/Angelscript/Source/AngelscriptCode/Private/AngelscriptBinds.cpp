@@ -170,6 +170,14 @@ void FAngelscriptBinds::SetPreviousBindIsGeneratedAccessor(bool bIsAccessor)
 	}
 }
 
+void FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(bool bUnsafe)
+{
+	if (auto* Function = (asCScriptFunction*)GetPreviousBind())
+	{
+		Function->traits.SetTrait(asEFuncTrait::asTRAIT_UNSAFE_DURING_CONSTRUCTION, bUnsafe);
+	}
+}
+
 void FAngelscriptBinds::SetPreviousBindIsEditorOnly(bool bEditorOnly)
 {
 	if (auto* Function = (asCScriptFunction*)GetPreviousBind())

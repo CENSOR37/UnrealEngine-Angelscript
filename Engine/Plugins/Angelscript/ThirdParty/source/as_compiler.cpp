@@ -119,6 +119,7 @@ void asCCompiler::Reset(asCBuilder *in_builder, asCScriptCode *in_script, asCScr
 	hasCompileErrors = false;
 
 	m_isConstructor       = false;
+	m_isDefaultConstructor       = false;
 	m_isInitDefaults = false;
 	m_isDestructor       = false;
 	m_isConstructorCalled = false;
@@ -144,6 +145,7 @@ int asCCompiler::CompileDefaultConstructor(asCBuilder *in_builder, asCScriptCode
 	// Constructors should make hard dependencies, so the value gets updated if the source functions change
 	TGuardValue<bool> ScopeMakeHardDependencies(builder->bValueDependenciesAreHard, true);
 	TGuardValue<bool> ScopeWarnOnWorldContext(warnOnWorldContextUsage, true);
+	TGuardValue<bool> ScopeDefaultConstructor(m_isDefaultConstructor, true);
 
 	m_classDecl = in_classDecl;
 
@@ -18052,6 +18054,13 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 				Error(msg, ctx->exprNode);
 			}
 		}
+	}
+
+	if ((m_isInitDefaults || ((m_isConstructor || m_isDefaultConstructor) && (outFunc->objectType->GetFlags() & asOBJ_REF))) && descr->traits.GetTrait(asTRAIT_UNSAFE_DURING_CONSTRUCTION))
+	{
+		asCString msg;
+		msg.Format("Function %s is unsafe during construction and cannot be called from defaults", descr->name.AddressOf());
+		Error(msg, ctx->exprNode);
 	}
 
 	int argSize = descr->GetSpaceNeededForArguments();

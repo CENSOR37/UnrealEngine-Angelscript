@@ -580,16 +580,16 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 
 		if (Delegate.bIsMulticast)
 		{
-			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const __generated {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Broadcast(%s) const __generated unsafe_during_construction {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += TEXT("if (!_Inner.IsBound()) return;");
 			GeneratedCode += PushArgumentCode;
 			GeneratedCode += TEXT(" __Evt_ExecuteDelegate(_Inner);");
 			GeneratedCode += TEXT("}");
 
-			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) __generated { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void AddUFunction(const UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.AddUFunction(Object, FunctionName, __DelegateSignature(this)); }");
 
-			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) __generated { _Inner.Unbind(Object, FunctionName); }");
-			GeneratedCode += TEXT("void UnbindObject(UObject Object) __generated { _Inner.UnbindObject(Object); }");
+			GeneratedCode += TEXT("void Unbind(UObject Object, const FName& FunctionName) __generated unsafe_during_construction { _Inner.Unbind(Object, FunctionName); }");
+			GeneratedCode += TEXT("void UnbindObject(UObject Object) __generated unsafe_during_construction { _Inner.UnbindObject(Object); }");
 		}
 		else
 		{
@@ -615,7 +615,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedBody += TEXT(" return __ReturnValue;");
 			GeneratedBody += TEXT("}");
 
-			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const allow_discard __generated {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s Execute(%s) const allow_discard __generated unsafe_during_construction {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return __ReturnValue; }");
@@ -623,7 +623,7 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { Throw(\"Executing unbound delegate.\"); return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const allow_discard __generated {"), *QualifiedReturnType, *Arguments);
+			GeneratedCode += FString::Printf(TEXT("%s ExecuteIfBound(%s) const allow_discard __generated unsafe_during_construction {"), *QualifiedReturnType, *Arguments);
 			GeneratedCode += GeneratedReturn;
 			if (bHaveReturn)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return __ReturnValue; }");
@@ -631,11 +631,11 @@ void FAngelscriptPreprocessor::ProcessDelegates(FFile& File)
 				GeneratedCode += TEXT("if (!_Inner.IsBound()) { return; }");
 			GeneratedCode += GeneratedBody;
 
-			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) __generated { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
+			GeneratedCode += TEXT("void BindUFunction(UObject Object, const FName& BindFunctionName) __generated unsafe_during_construction { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }");
 			GeneratedCode += TEXT("UObject GetUObject() const property __generated { return _Inner.GetUObject(); }");
 			GeneratedCode += TEXT("FName GetFunctionName() const property __generated { return _Inner.GetFunctionName(); }");
 
-			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) __generated no_discard { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
+			GeneratedCode += FString::Printf(TEXT("%s(UObject Object, const FName& BindFunctionName) __generated no_discard unsafe_during_construction { _Inner.BindUFunction(Object, BindFunctionName, __DelegateSignature(this)); }"), *DelegateName);
 		}
 
 		GeneratedCode +=

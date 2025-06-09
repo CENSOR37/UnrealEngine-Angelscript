@@ -376,6 +376,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 		return NewObject<UObject>(Outer, Class.Get(), Name, Flags);
 	});
 	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(1);
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 #if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::BindGlobalFunction(
@@ -385,6 +386,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
 		return LoadObject<UObject>(Outer, *Name);
 	});
+	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 #endif
 
 	FAngelscriptBinds::BindGlobalFunction(

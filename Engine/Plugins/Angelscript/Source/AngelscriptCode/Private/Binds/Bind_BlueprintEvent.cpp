@@ -719,21 +719,25 @@ void BindDelegateEvent(FAngelscriptBinds& Delegate_, UFunction* Function, bool b
 		Delegate_.GenericMethod(
 			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Broadcast"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),
 			&CallSparseDelegate, Sig);
+		FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 	}
 	else if (bIsMulticast)
 	{
 		Delegate_.GenericMethod(
 			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Broadcast"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true),
 			&CallDelegateEvent<true,false>, Sig);
+		FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 	}
 	else
 	{
 		Delegate_.GenericMethod(
 			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("Execute"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true) + TEXT(" allow_discard"),
 			&CallDelegateEvent<false,true>, Sig);
+		FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 
 		Delegate_.GenericMethod(
 			FAngelscriptType::BuildFunctionDeclaration(ReturnType, TEXT("ExecuteIfBound"), ArgumentTypes, ArgumentNames, ArgumentDefaults, true) + TEXT(" allow_discard"),
 			&CallDelegateEvent<false,false>, Sig);
+		FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
 	}
 }

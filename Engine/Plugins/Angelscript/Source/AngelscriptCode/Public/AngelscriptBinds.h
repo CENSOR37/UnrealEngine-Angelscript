@@ -476,6 +476,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static void SetPreviousBindIsCallable(bool bIsCallable);
 	static void SetPreviousBindNoDiscard(bool bNoDiscard);
 	static void SetPreviousBindForceConstArgumentExpressions(bool bForceConst);
+	static void SetPreviousBindUnsafeDuringConstruction(bool bUnsafe);
 	static void PreviousBindPassScriptFunctionAsFirstParam();
 	static void PreviousBindPassScriptObjectTypeAsFirstParam();
 	static void SetPreviousBindArgumentDeterminesOutputType(int ArgumentIndex);

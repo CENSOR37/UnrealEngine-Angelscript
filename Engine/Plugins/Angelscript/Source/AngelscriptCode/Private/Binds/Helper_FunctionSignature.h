@@ -30,6 +30,7 @@ static const FName NAME_OptionalWorldContext("OptionalWorldContext");
 static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
 static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
 static const FName NAME_ScriptAllowTemporaryThis("ScriptAllowTemporaryThis");
+static const FName NAME_UnsafeDuringActorConstruction("UnsafeDuringActorConstruction");
 
 struct FAngelscriptFunctionSignature
 {
@@ -470,6 +471,12 @@ struct FAngelscriptFunctionSignature
 				if (IsFunctionEditorOnly())
 				{
 					ScriptFunction->traits.SetTrait(asTRAIT_EDITOR_ONLY, true);
+				}
+
+				if (Function->HasMetaData(NAME_UnsafeDuringActorConstruction))
+				{
+					if (Function->GetMetaData(NAME_UnsafeDuringActorConstruction) != TEXT("false"))
+						ScriptFunction->traits.SetTrait(asTRAIT_UNSAFE_DURING_CONSTRUCTION, true);
 				}
 #endif
 			}

@@ -414,6 +414,7 @@ protected:
 	asCScriptFunction *outFunc;
 
 	bool                        m_isConstructor;
+	bool                        m_isDefaultConstructor = false;
 	bool                        m_isInitDefaults;
 	bool                        m_isDestructor;
 	bool                        m_isConstructorCalled;
