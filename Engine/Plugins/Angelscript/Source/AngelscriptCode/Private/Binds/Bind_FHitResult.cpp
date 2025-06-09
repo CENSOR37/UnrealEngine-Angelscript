@@ -23,6 +23,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::
 
 	FHitResult_.Property("int FaceIndex", &FHitResult::FaceIndex);
 	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Face index we hit (for complex hits with triangle meshes).");
+	FHitResult_.Property("uint8 ElementIndex", &FHitResult::ElementIndex);
+	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Index to item that was hit, also hit primitive specific.");
+	FHitResult_.Property("int Item", &FHitResult::Item);
+	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Extra data about item that was hit (hit primitive specific).");
+	FHitResult_.Property("int MyItem", &FHitResult::MyItem);
+	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "If the hit result is from a collision this will have extra info about the item that hit the second item.");
 
 	FHitResult_.Property("float32 PenetrationDepth", &FHitResult::PenetrationDepth);
 	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "If this test started in penetration (bStartPenetrating is true) and a depenetration vector can be computed,\nthis value is the distance along Normal that will result in moving out of penetration.\nIf the distance cannot be computed, this distance will be zero.");
@@ -45,4 +51,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::
 	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Normal of the hit in world space, for the object that was swept. Equal to ImpactNormal for line tests.\nThis is computed for capsules and spheres, otherwise it will be the same as ImpactNormal.\n\nExample: for a sphere trace test, this is a normalized vector pointing in towards the center of the sphere at the point of impact.");
 	FHitResult_.Property("FName BoneName", &FHitResult::BoneName);
 	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Name of bone we hit (for skeletal meshes).");
+	FHitResult_.Property("FName MyBoneName", &FHitResult::MyBoneName);
+	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Name of the _my_ bone which took part in hit event (in case of two skeletal meshes colliding).");
 });
