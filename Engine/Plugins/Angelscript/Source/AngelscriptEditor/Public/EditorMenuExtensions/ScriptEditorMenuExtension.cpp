@@ -86,6 +86,13 @@ FName UScriptEditorMenuExtension::GetExtensionPointOrDefault() const
 	return NAME_None;
 }
 
+UObject* UScriptEditorMenuExtension::GetToolMenuContext(TSubclassOf<UObject> ContextClass) const
+{
+	if (ActiveToolMenuContext != nullptr && ContextClass.Get() != nullptr)
+		return ActiveToolMenuContext->FindByClass(ContextClass.Get());
+	return nullptr;
+}
+
 TSharedRef<FExtender> UScriptEditorMenuExtension::Extend(const TSharedRef<FUICommandList> CommandList, FExtenderSelection Selection) const
 {
 	FEditorScriptExecutionGuard ScriptGuard;
@@ -125,10 +132,14 @@ void UScriptEditorMenuExtension::CallFunctionOnSelection(UFunction* Function, FE
 	);
 }
 
+const static FName NAME_EXT_EditorIcon(TEXT("EditorIcon"));
+const static FName NAME_EXT_ActionCanExecute(TEXT("ActionCanExecute"));
+const static FName NAME_EXT_ActionIsVisible(TEXT("ActionIsVisible"));
+const static FName NAME_EXT_EditorButtonStyle(TEXT("EditorButtonStyle"));
+
 void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, UFunction* Function, FExtenderSelection Selection) const
 {
-	const static FName NAME_EditorIcon(TEXT("EditorIcon"));
-	FString IconName = Function->GetMetaData(NAME_EditorIcon);
+	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
@@ -136,44 +147,17 @@ void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, U
 		Function->GetDisplayNameText(),
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
-		FUIAction
-		(
-			FExecuteAction::CreateLambda([Extension=this, Function, Selection]
-			{
-				if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
-				{
-					// Browse to the function in script
-				   const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(Function);
-				   if (!bFoundFunction)
-				   {
-					  FSourceCodeNavigation::NavigateToClass(Function->GetOuterUClass());
-				   }
-				}
-				else
-				{
-					UScriptEditorMenuExtension* TempObject = NewObject<UScriptEditorMenuExtension>(GetTransientPackage(), Extension->GetClass());
-					TempObject->AddToRoot();
-
-					FEditorScriptExecutionGuard ScriptGuard;
-					TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
-					FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
-
-					TempObject->CallFunctionOnSelection(Function, Selection);
-					TempObject->RemoveFromRoot();
-				}
-			}),
-			FCanExecuteAction::CreateLambda([]()
-			{
-				return true;
-			})
-		)
+		CreateUIAction(Function, Selection)
 	);
+}
+
+static FToolUIAction CreateScriptExtensionToolUIAction()
+{
 }
 
 void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const
 {
-	const static FName NAME_EditorIcon(TEXT("EditorIcon"));
-	FString IconName = Function->GetMetaData(NAME_EditorIcon);
+	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
@@ -182,92 +166,187 @@ void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection,
 		Function->GetDisplayNameText(),
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
-		FUIAction
-		(
-			FExecuteAction::CreateLambda([Extension=this, Function, Selection]
-			{
-				if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
-				{
-					// Browse to the function in script
-				   const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(Function);
-				   if (!bFoundFunction)
-				   {
-					  FSourceCodeNavigation::NavigateToClass(Function->GetOuterUClass());
-				   }
-				}
-				else
-				{
-					UScriptEditorMenuExtension* TempObject = NewObject<UScriptEditorMenuExtension>(GetTransientPackage(), Extension->GetClass());
-					TempObject->AddToRoot();
-
-					FEditorScriptExecutionGuard ScriptGuard;
-					TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
-					FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
-
-					TempObject->CallFunctionOnSelection(Function, Selection);
-					TempObject->RemoveFromRoot();
-				}
-			}),
-			FCanExecuteAction::CreateLambda([]()
-			{
-				return true;
-			})
-		)
+		CreateToolUIAction(Function, Selection)
 	);
 }
 
 void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const
 {
-	const static FName NAME_EditorIcon(TEXT("EditorIcon"));
-	const static FName NAME_EditorButtonStyle(TEXT("EditorButtonStyle"));
-
-	FString IconName = Function->GetMetaData(NAME_EditorIcon);
+	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
 	auto Entry = FToolMenuEntry::InitToolBarButton(
 		Function->GetFName(),
-		FUIAction
-		(
-			FExecuteAction::CreateLambda([Extension=this, Function, Selection]
-			{
-				if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
-				{
-					// Browse to the function in script
-				   const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(Function);
-				   if (!bFoundFunction)
-				   {
-					  FSourceCodeNavigation::NavigateToClass(Function->GetOuterUClass());
-				   }
-				}
-				else
-				{
-					UScriptEditorMenuExtension* TempObject = NewObject<UScriptEditorMenuExtension>(GetTransientPackage(), Extension->GetClass());
-					TempObject->AddToRoot();
-
-					FEditorScriptExecutionGuard ScriptGuard;
-					TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
-					FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
-
-					TempObject->CallFunctionOnSelection(Function, Selection);
-					TempObject->RemoveFromRoot();
-				}
-			}),
-			FCanExecuteAction::CreateLambda([]()
-			{
-				return true;
-			})
-		),
+		CreateToolUIAction(Function, Selection),
 		Function->GetDisplayNameText(),
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName))
 	);
 
-	FString StyleName = Function->GetMetaData(NAME_EditorButtonStyle);
+	FString StyleName = Function->GetMetaData(NAME_EXT_EditorButtonStyle);
 	if (!StyleName.IsEmpty())
 		Entry.StyleNameOverride = *StyleName;
 
 	MenuSection.AddEntry(Entry);
+}
+
+FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function, FExtenderSelection Selection) const
+{
+	FToolUIAction Action;
+	Action.ExecuteAction = FToolMenuExecuteAction::CreateLambda([Extension=this, Function, Selection](const FToolMenuContext& Context)
+	{
+		if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
+		{
+			// Browse to the function in script
+		   const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(Function);
+		   if (!bFoundFunction)
+		   {
+			  FSourceCodeNavigation::NavigateToClass(Function->GetOuterUClass());
+		   }
+		}
+		else
+		{
+			UScriptEditorMenuExtension* TempObject = NewObject<UScriptEditorMenuExtension>(GetTransientPackage(), Extension->GetClass());
+			TempObject->AddToRoot();
+
+			TGuardValue<const FToolMenuContext*> ScopeActiveContext(TempObject->ActiveToolMenuContext, &Context);
+
+			FEditorScriptExecutionGuard ScriptGuard;
+			TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
+			FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
+
+			TempObject->CallFunctionOnSelection(Function, Selection);
+			TempObject->RemoveFromRoot();
+		}
+	});
+
+	FString CanExecute = Function->GetMetaData(NAME_EXT_ActionCanExecute);
+	if (!CanExecute.IsEmpty())
+	{
+		Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(CanExecute)](const FToolMenuContext& Context) -> bool
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return false;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return false;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return false;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue;
+			});
+	}
+
+	FString IsVisible = Function->GetMetaData(NAME_EXT_ActionIsVisible);
+	if (!IsVisible.IsEmpty())
+	{
+		Action.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(IsVisible)](const FToolMenuContext& Context) -> bool
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return false;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return false;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return false;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue;
+			});
+	}
+
+	return Action;
+}
+
+FUIAction UScriptEditorMenuExtension::CreateUIAction(UFunction* Function, FExtenderSelection Selection) const
+{
+	FUIAction Action;
+	Action.ExecuteAction = FExecuteAction::CreateLambda([Extension=this, Function, Selection]()
+	{
+		if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
+		{
+			// Browse to the function in script
+		   const bool bFoundFunction = FSourceCodeNavigation::NavigateToFunction(Function);
+		   if (!bFoundFunction)
+		   {
+			  FSourceCodeNavigation::NavigateToClass(Function->GetOuterUClass());
+		   }
+		}
+		else
+		{
+			UScriptEditorMenuExtension* TempObject = NewObject<UScriptEditorMenuExtension>(GetTransientPackage(), Extension->GetClass());
+			TempObject->AddToRoot();
+
+			FEditorScriptExecutionGuard ScriptGuard;
+			TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
+			FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
+
+			TempObject->CallFunctionOnSelection(Function, Selection);
+			TempObject->RemoveFromRoot();
+		}
+	});
+
+	FString CanExecute = Function->GetMetaData(NAME_EXT_ActionCanExecute);
+	if (!CanExecute.IsEmpty())
+	{
+		Action.CanExecuteAction = FCanExecuteAction::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(CanExecute)]() -> bool
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return false;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return false;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return false;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue;
+			});
+	}
+
+	FString IsVisible = Function->GetMetaData(NAME_EXT_ActionIsVisible);
+	if (!IsVisible.IsEmpty())
+	{
+		Action.IsActionVisibleDelegate = FIsActionButtonVisible::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(IsVisible)]() -> bool
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return false;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return false;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return false;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue;
+			});
+	}
+
+	return Action;
 }
 
 struct FSortedFunction
@@ -423,8 +502,11 @@ void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSect
 	FEditorScriptExecutionGuard ScriptGuard;
 	TGuardValue<FExtenderSelection> ScopeSelection(CurrentSelection, Selection);
 
-	if (!ShouldExtend())
-		return;
+	{
+		TGuardValue<const FToolMenuContext*> ScopeActiveContext(ActiveToolMenuContext, &MenuSection.Context);
+		if (!ShouldExtend())
+			return;
+	}
 
 	TArray<UFunction*> Functions = GatherExtensionFunctions();
 	if (Functions.Num() == 0)

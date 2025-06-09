@@ -68,6 +68,13 @@ public:
 	bool ShouldExtend() const;
 	bool ShouldExtend_Implementation() const { return true; }
 
+	/**
+	 * If the extender is part of a ToolMenu, retrieve part of that tool menu's context.
+	 * Will return null if not a ToolMenu.
+	 */
+	UFUNCTION(ScriptCallable, Meta = (DeterminesOutputType="ContextClass"))
+	UObject* GetToolMenuContext(TSubclassOf<UObject> ContextClass) const;
+
 	static void InitializeExtensions();
 
 protected:
@@ -97,6 +104,7 @@ private:
 	};
 
 	static TArray<FRegisteredExtender> RegisteredExtensions;
+	mutable const struct FToolMenuContext* ActiveToolMenuContext = nullptr;
 
 	TSharedRef<class FExtender> Extend(const TSharedRef<FUICommandList> CommandList, FExtenderSelection Selection) const;
 	void BuildMenu(class FMenuBuilder& MenuBuilder, TArray<UFunction*> Functions, FExtenderSelection Selection) const;
@@ -105,6 +113,9 @@ private:
 	void BuildToolMenuSection(struct FToolMenuSection& MenuSection, FExtenderSelection Selection, bool bIsMenu) const;
 	void AddToolMenuEntry(struct FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const;
 	void AddToolMenuButton(struct FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const;
+
+	FUIAction CreateUIAction(UFunction* Function, FExtenderSelection Selection) const;
+	FToolUIAction CreateToolUIAction(UFunction* Function, FExtenderSelection Selection) const;
 
 	static void UnregisterExtensions();
 	static void RegisterExtensions();
