@@ -31,7 +31,7 @@ enum class EAngelscriptMathNamespace : uint8
 };
 
 UENUM()
-enum class EAngelscriptStaticClassMode : uint8
+enum class EAngelscriptDeprecationMode : uint8
 {
 	Allowed,
 	Deprecated,
@@ -84,7 +84,7 @@ public:
 	 * The newer alternative does not require the StaticClass call, the class name can be used directly.
 	 */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
-	EAngelscriptStaticClassMode StaticClassDeprecation = EAngelscriptStaticClassMode::Allowed;
+	EAngelscriptDeprecationMode StaticClassDeprecation = EAngelscriptDeprecationMode::Allowed;
 
 	/* Whether we should use the ScriptName meta tag for namespaced binds if available. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
@@ -101,6 +101,14 @@ public:
 	/* Whether to mark DefaultComponents as EditDefaultsOnly by default. Otherwise, they will be VisibleAnywhere by default */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
 	bool bDefaultComponentsEditable = false;
+
+	/**
+	 * Whether to deprecate the old generic methods on actors and components that have been superseded by functions with DeterminesOutputType.
+	 *
+	 * These are AActor::Spawn(), and various GetComponentsByClass() style functions that take an input array instead of returning one.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
+	EAngelscriptDeprecationMode DeprecateOldActorGenericMethods = EAngelscriptDeprecationMode::Deprecated;
 
 	/**
 	 * Whether any code that is placed within check() asserts, Print() statements and other development-only functions should only be allowed to call const methods.

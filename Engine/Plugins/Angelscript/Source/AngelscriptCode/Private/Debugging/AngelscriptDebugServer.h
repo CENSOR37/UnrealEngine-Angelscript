@@ -462,10 +462,12 @@ struct FAngelscriptDebugDatabaseSettings : FDebugMessage
 	bool bDeprecateStaticClass = false;
 	bool bDisallowStaticClass = false;
 	bool bExposeGlobalFunctions = false;
+	bool bDeprecateActorGenerics = false;
+	bool bDisallowActorGenerics = false;
 
 	FORCEINLINE friend FArchive& operator<<(FArchive& Ar, FAngelscriptDebugDatabaseSettings& Msg)
 	{
-		int32 Version = 6;
+		int32 Version = 7;
 		Ar << Version;
 		Ar << Msg.bAutomaticImports;
 		Ar << Msg.bFloatIsFloat64;
@@ -473,6 +475,8 @@ struct FAngelscriptDebugDatabaseSettings : FDebugMessage
 		Ar << Msg.bDeprecateStaticClass;
 		Ar << Msg.bDisallowStaticClass;
 		Ar << Msg.bExposeGlobalFunctions;
+		Ar << Msg.bDeprecateActorGenerics;
+		Ar << Msg.bDisallowActorGenerics;
 		return Ar;
 	}
 };

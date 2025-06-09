@@ -180,4 +180,13 @@ public:
 		Actor->RerunConstructionScripts();
 	}
 #endif
+
+	/**
+	 * Get all components that are on the actor.
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static const TSet<UActorComponent*>& GetComponents(const AActor* Actor)
+	{
+		return Actor->GetComponents();
+	}
 };

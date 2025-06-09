@@ -1360,9 +1360,11 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 	DebugSettings.bAutomaticImports = true;
 	DebugSettings.bFloatIsFloat64 = GetDefault<UAngelscriptSettings>()->bScriptFloatIsFloat64;
 	DebugSettings.bUseAngelscriptHaze = !!WITH_ANGELSCRIPT_HAZE;
-	DebugSettings.bDeprecateStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated;
-	DebugSettings.bDisallowStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptStaticClassMode::Disallowed;
+	DebugSettings.bDeprecateStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptDeprecationMode::Deprecated;
+	DebugSettings.bDisallowStaticClass = GetDefault<UAngelscriptSettings>()->StaticClassDeprecation == EAngelscriptDeprecationMode::Disallowed;
 	DebugSettings.bExposeGlobalFunctions = GetDefault<UAngelscriptSettings>()->bExposeGlobalFunctionsToOtherScriptFiles;
+	DebugSettings.bDeprecateActorGenerics = GetDefault<UAngelscriptSettings>()->DeprecateOldActorGenericMethods == EAngelscriptDeprecationMode::Deprecated;
+	DebugSettings.bDisallowActorGenerics = GetDefault<UAngelscriptSettings>()->DeprecateOldActorGenericMethods == EAngelscriptDeprecationMode::Disallowed;
 	SendMessageToClient(Client, EDebugMessageType::DebugDatabaseSettings, DebugSettings);
 
 	auto Root = MakeShared<FJsonObject>();

@@ -661,13 +661,13 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 static void BindStaticClass(FAngelscriptBinds& Binds, const FString& TypeName, UClass* Class)
 {
 	// Bind the StaticClass() function.
-	if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation != EAngelscriptStaticClassMode::Disallowed)
+	if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation != EAngelscriptDeprecationMode::Disallowed)
 	{
 		FAngelscriptBinds::FNamespace ns(TypeName);
 		FAngelscriptBinds::BindGlobalFunction("UClass StaticClass()", FUNC_TRIVIAL(FAngelscriptBindHelpers::GetStaticClassFromClass), Class);
 		FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 
-		if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated)
+		if (FAngelscriptManager::Get().ConfigSettings->StaticClassDeprecation == EAngelscriptDeprecationMode::Deprecated)
 			FAngelscriptBinds::DeprecatePreviousBind("Types can now be used as values directly");
 	}
 

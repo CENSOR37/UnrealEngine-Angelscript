@@ -753,7 +753,7 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		FString ClassVar = FString::Printf(TEXT("__StaticType_%s"), *ClassDesc->ClassName);
 		ClassDesc->StaticClassGlobalVariableName = ClassVar;
 
-		if (ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Disallowed)
+		if (ConfigSettings->StaticClassDeprecation == EAngelscriptDeprecationMode::Disallowed)
 		{
 			if (ClassDesc->Namespace.IsSet())
 			{
@@ -768,7 +768,7 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 		else
 		{
 			FString FunctionSpecifiers;
-			if (ConfigSettings->StaticClassDeprecation == EAngelscriptStaticClassMode::Deprecated)
+			if (ConfigSettings->StaticClassDeprecation == EAngelscriptDeprecationMode::Deprecated)
 				FunctionSpecifiers += TEXT(" deprecated");
 
 			if (ClassDesc->Namespace.IsSet())
@@ -861,23 +861,21 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 		GeneratedStatics += FString::Printf(TEXT("namespace %s%s {"), *ClassNamespace, *ClassDesc->ClassName);
 
 		bool bHasStatics = false;
-		if (ClassDesc->CodeSuperClass->IsChildOf(AActor::StaticClass()))
+		if (ConfigSettings->DeprecateOldActorGenericMethods != EAngelscriptDeprecationMode::Disallowed
+			&& ClassDesc->CodeSuperClass->IsChildOf(AActor::StaticClass()))
 		{
-			/*GeneratedStatics += FString::Printf(
-				TEXT("\n void GetAll(TArray<%s>& OutActors) {")
-				TEXT("__Actor_GetAllByClass(%s, OutActors);")
-				TEXT("}"),
-				*ClassDesc->ClassName,
-				*ClassDesc->StaticClassGlobalVariableName
-			);*/
+			bool bDeprecated = false;
+			if (ConfigSettings->DeprecateOldActorGenericMethods == EAngelscriptDeprecationMode::Deprecated)
+				bDeprecated = true;
 
 			GeneratedStatics += FString::Printf(
 				TEXT("\n %s Spawn(const FVector& Location = FVector::ZeroVector,")
 				TEXT(" const FRotator& Rotation = FRotator::ZeroRotator,")
-				TEXT(" const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr) __generated {")
+				TEXT(" const FName& Name = NAME_None, bool bDeferredSpawn = false, ULevel Level = nullptr) __generated %s {")
 				TEXT("return Cast<%s>(SpawnActor(%s.Get(), Location, Rotation, Name, bDeferredSpawn, Level));")
 				TEXT("}"),
 				*ClassDesc->ClassName,
+				bDeprecated ? TEXT("deprecated") : TEXT(""),
 				*ClassDesc->ClassName,
 				*ClassDesc->StaticClassGlobalVariableName
 			);

@@ -245,4 +245,31 @@ public:
 	{
 		return Component->Bounds.Origin;
 	}
+
+	/** 
+	 * Gets all components that are attached to this component that have the specified class, possibly recursively
+	 * @param ComponentClass Only return child components of this type
+	 * @param bIncludeAllDescendants Whether to include all descendants in the list of children (i.e. grandchildren, great grandchildren, etc.)
+	 */
+	UFUNCTION(ScriptCallable, Category="Components", Meta = (DeterminesOutputType = "ComponentClass"))
+	static TArray<USceneComponent*> GetChildrenComponentsByClass(const USceneComponent* Component, TSubclassOf<UActorComponent> ComponentClass, bool bIncludeAllDescendants)
+	{
+		TArray<USceneComponent*> OutChildren;
+		if (ComponentClass.Get() == nullptr)
+			return OutChildren;
+		if (Component == nullptr)
+			return OutChildren;
+
+		TArray<USceneComponent*> AllChildren;
+		Component->GetChildrenComponents(bIncludeAllDescendants, AllChildren);
+		for (USceneComponent* Comp : AllChildren)
+		{
+			if (Comp == nullptr)
+				continue;
+			if (Comp->IsA(ComponentClass))
+				OutChildren.Add(Comp);
+		}
+
+		return OutChildren;
+	}
 };
