@@ -13,6 +13,7 @@
 #include "Internationalization/Regex.h"
 #include "HAL/PlatformFileManager.h"
 #include "Misc/FileHelper.h"
+#include "Misc/Paths.h"
 
 #include "AngelscriptCodeModule.h"
 
