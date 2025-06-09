@@ -151,10 +151,6 @@ void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, U
 	);
 }
 
-static FToolUIAction CreateScriptExtensionToolUIAction()
-{
-}
-
 void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const
 {
 	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
