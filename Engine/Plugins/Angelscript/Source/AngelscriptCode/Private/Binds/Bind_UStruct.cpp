@@ -1256,7 +1256,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 #if WITH_EDITOR
 			const FString& ScriptName = Property->GetMetaData(NAME_Property_Struct_ScriptName);
 			if (ScriptName.Len() != 0)
+			{
 				PropertyName = ScriptName;
+
+				// Multiple property names might be indicated with semicolons. Take the first one.
+				int SemicolonIndex;
+				if (PropertyName.FindChar(';', SemicolonIndex))
+					PropertyName = PropertyName.Left(SemicolonIndex);
+			}
 #endif
 
 			bool bHasGetter = Binds.HasGetter(PropertyName, false);
