@@ -141,6 +141,16 @@ private:
 		}
 	}
 
+// AS FIX(LV): When searching references, clear cached weak pointers inside soft pointers,
+// the hotreload process doesn't _replace_ these, so we want to make sure the soft pointers
+// get resolved from string again after the hot reload is finished.
+	virtual FArchive& operator<<(FSoftObjectPtr& Value) override
+	{
+		Value.ResetWeakPtr();
+		return SerializeSoftObjectPtr(*this, Value);
+	}
+// END AS FIX
+
 	// FArchiveUObject
 	virtual FArchive& operator<<(UObject*& ObjRef) override
 	{
