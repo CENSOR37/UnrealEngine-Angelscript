@@ -1229,16 +1229,6 @@ void DeclareSparseDelegate(USparseDelegateFunction* Function)
 	BindDB.BoundDelegateFunctions.Add(Function);
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FSparseDelegate>(Decl, FBindFlags());
-	Delegate_.Constructor("void f()", [](FSparseDelegate* Delegate)
-	{
-		new(Delegate) FSparseDelegate();
-	});
-	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
-
-	Delegate_.Destructor("void f()", [](FSparseDelegate* Delegate)
-	{
-		Delegate->~FSparseDelegate();
-	});
 }
 
 void AddSparseDelegateUFunction(FSparseDelegate* Delegate, asCScriptFunction* ScriptFunction, UObject* InObject, const FName& InFunctionName)
