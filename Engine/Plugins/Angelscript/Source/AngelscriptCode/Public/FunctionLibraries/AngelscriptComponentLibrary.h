@@ -192,8 +192,8 @@ public:
 		Component->AddWorldTransform(DeltaTransform);
 	}
 
-	UFUNCTION(ScriptCallable)
-	static void AttachToComponent(USceneComponent* Component, USceneComponent* Parent, const FName& SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget)
+	UFUNCTION(ScriptCallable, Meta = (UnsafeDuringActorConstruction))
+	static void AttachToComponent(USceneComponent* Component, USceneComponent* Parent, const FName& SocketName = NAME_None, EAttachmentRule AttachmentRule = EAttachmentRule::SnapToTarget, EAttachmentRule ScaleRule = EAttachmentRule::KeepWorld)
 	{
 #if WITH_EDITOR
 		FUObjectThreadContext& ThreadContext = FUObjectThreadContext::Get();
@@ -203,7 +203,7 @@ public:
 			return;
 		}
 #endif
-		Component->K2_AttachToComponent(Parent, SocketName, AttachmentRule, AttachmentRule, EAttachmentRule::KeepWorld, false);
+		Component->K2_AttachToComponent(Parent, SocketName, AttachmentRule, AttachmentRule, ScaleRule, false);
 	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
