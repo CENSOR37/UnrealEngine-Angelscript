@@ -380,6 +380,7 @@ public:
 
 	bool bDiagnosticsDirty = false;
 	bool bIgnoreCompileErrorDiagnostics = false;
+	bool bIsCompilingModules = false;
 
 	FString FormatDiagnostics();
 	void ResetDiagnostics();

@@ -22,6 +22,7 @@
 
 #include "ClassGenerator/ASClass.h"
 #include "ClassGenerator/ASStruct.h"
+#include "Helper_CppType.h"
 
 static const FName NAME_Struct_Tooltip("ToolTip");
 static const FName NAME_Struct_MetaDebuggable("ScriptDebuggable");
@@ -881,6 +882,17 @@ static void BindStructType(const FString& TypeName, UScriptStruct* Struct, FBind
 	Type->ScriptTypeInfo = Binds.GetTypeInfo();
 	Type->ScriptTypeInfo->SetUserData(Struct);
 	FAngelscriptType::Register(Type);
+
+}
+
+void BindStaticStruct(const FString& TypeName, UScriptStruct* Struct)
+{
+	// Bind the static struct global variable used for direct type access
+	{
+		FString Decl = FString::Printf(TEXT("const TStructType<FScriptStructWildcard> __StaticType_%s"), *TypeName);
+		UScriptStruct** StructValue = new UScriptStruct*(Struct);
+		FAngelscriptBinds::BindGlobalVariable(Decl, StructValue);
+	}
 }
 
 static void BindStructTypeLookups()
@@ -949,6 +961,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails(FAngelscriptBind
 			continue;
 
 		auto Binds = FAngelscriptBinds::ExistingClass(DBBind.TypeName);
+		BindStaticStruct(DBBind.TypeName, Struct);
 		BindStructBehaviors(Binds, DBBind.TypeName, Struct);
 
 		for (auto& DBProp : DBBind.Properties)
@@ -1215,6 +1228,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscr
 		FString TypeName = Type->GetAngelscriptTypeName();
 		auto Binds = FAngelscriptBinds::ExistingClass(TypeName);
 
+		BindStaticStruct(TypeName, Struct);
 		BindStructBehaviors(Binds, TypeName, Struct);
 
 		auto* ScriptType = Binds.GetTypeInfo();
@@ -1491,3 +1505,62 @@ void HardCodeCallingMetaForUnrealStructs()
 	ForceBind(TEXT("/Script/Engine.OverlapResult"));
 }
 #endif // AS_USE_BIND_DB
+
+/*
+ * Bind TStructType<> template
+ * This is primarily used for encoding type information for structs within the AS compiler, to maintain
+ * type safety over just passing a UScriptStruct
+ */
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TStructType_Declaration((int32)FAngelscriptBinds::EOrder::Early, []
+{
+	FBindFlags Flags;
+	Flags.bTemplate = true;
+	Flags.TemplateType = "<T>";
+
+	auto TStructType_ = FAngelscriptBinds::ValueClass<FScriptStructType>("TStructType<class T>", Flags);
+	TStructType_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::Construct));
+	TStructType_.Constructor("void f(const TStructType<T>& Other)", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::CopyConstruct));
+
+	TStructType_.TemplateCallback("bool f(int&in Type, int&out ErrorMessage)",
+	[](asITypeInfo* TemplateType, asCString* ErrorMessage) -> bool
+	{
+		if (TemplateType->GetSubTypeCount() != 1)
+			return false;
+
+		auto* SubType = TemplateType->GetSubType(0);
+		if (SubType == nullptr || !(SubType->GetFlags() & asOBJ_VALUE))
+		{
+			if (ErrorMessage != nullptr)
+				*ErrorMessage = "Subtype must be a struct type";
+			return false;
+		}
+		return true;
+	});
+});
+
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TStructType((int32)FAngelscriptBinds::EOrder::Late-10, []
+{
+	auto TStructType_ = FAngelscriptBinds::ExistingClass("TStructType<T>");
+	TStructType_.Method("UScriptStruct opImplConv() const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::GetStruct));
+	TStructType_.Method("UObject opImplConv() const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::GetStruct));
+
+	TStructType_.Method("bool opEquals(const TStructType<T>& Other) const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::OpEquals));
+	TStructType_.Method("bool opEquals(UScriptStruct Other) const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::OpEqualsStruct));
+
+	TStructType_.Method("UScriptStruct Get() const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::GetStruct));
+	TStructType_.Method("bool IsValid() const", FUNC_TRIVIAL(FAngelscriptStructTypeHelpers::IsValid));
+});
+
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StaticStructs((int32)FAngelscriptBinds::EOrder::Late+5000, []
+{
+	// Bind static structs for any base unreal types that we didn't catch before (eg FVector)
+	for (auto Type : FAngelscriptType::GetTypes())
+	{
+		if (Type->IsUnrealStruct())
+			continue;
+		UScriptStruct* UnrealStruct = Cast<UScriptStruct>(Type->GetUnrealStruct(FAngelscriptTypeUsage()));
+		if (UnrealStruct == nullptr)
+			continue;
+		BindStaticStruct(Type->GetAngelscriptTypeName(FAngelscriptTypeUsage()), UnrealStruct);
+	}
+});

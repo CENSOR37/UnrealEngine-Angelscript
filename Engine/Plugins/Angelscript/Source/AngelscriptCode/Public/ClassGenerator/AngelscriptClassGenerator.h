@@ -231,6 +231,7 @@ private:
 	void InitDefaultObject(FModuleData& ModuleData, FClassData& ClassData);
 
 	void SetScriptStaticClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UClass* Class);
+	void SetScriptStaticStruct(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UScriptStruct* Struct);
 	void UpdateConstructAndDefaultsFunctions(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UASClass* Class);
 
 	asITypeInfo* GetNamespacedTypeInfoForClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc, TSharedPtr<FAngelscriptModuleDesc> ModuleDesc) const;

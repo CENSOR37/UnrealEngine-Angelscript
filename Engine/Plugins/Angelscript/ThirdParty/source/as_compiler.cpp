@@ -726,7 +726,7 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 		for (int i = 0, Count = DetermineObjectType->templateSubTypes.GetLength(); i < Count; ++i)
 		{
 			asCObjectType* ObjectSubType = CastToObjectType(DetermineObjectType->templateSubTypes[i].GetTypeInfo());
-			if (ObjectSubType != nullptr && !(ObjectSubType->flags & asOBJ_VALUE))
+			if (ObjectSubType != nullptr)
 			{
 				DetermineObjectType = ObjectSubType;
 				bFoundSubType = true;
@@ -739,11 +739,12 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 	}
 
 	// Value types cannot be used as determining types
-	if (DetermineObjectType->flags & asOBJ_VALUE)
-		return original;
+	const bool bTargetIsValueType = DetermineObjectType->flags & asOBJ_VALUE;
 
-	// Special Case: if the type is UClass it's too generic to use
+	// Special Case: if the type is UClass or UScriptStruct it's too generic to use
 	if (DetermineObjectType->name == "UClass")
+		return original;
+	if (DetermineObjectType->name == "UScriptStruct")
 		return original;
 
 	// Apply it to the original output type
@@ -760,13 +761,13 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 			asCObjectType* ObjectSubType = CastToObjectType(OriginalObjectType->templateSubTypes[i].GetTypeInfo());
 			if (ObjectSubType == nullptr)
 				continue;
-			if (ObjectSubType->flags & asOBJ_VALUE)
+			if ((bool)(ObjectSubType->flags & asOBJ_VALUE) != bTargetIsValueType)
 				continue;
 
 			if (DetermineObjectType == ObjectSubType)
 				return original;
 
-			if (!bDoTypeCheck || DetermineObjectType->DerivesOrShadows(ObjectSubType))
+			if (!bDoTypeCheck || bTargetIsValueType || DetermineObjectType->DerivesOrShadows(ObjectSubType))
 			{
 				asCArray<asCDataType> NewSubTypes = OriginalObjectType->templateSubTypes;
 				NewSubTypes[i].SetTypeInfo(DetermineObjectType);
@@ -784,12 +785,12 @@ asCDataType asCCompiler::ApplyDeterminesOutputType(const asCDataType& original, 
 			return original;
 	}
 
-	// Value types cannot be determined
-	if (OriginalObjectType->flags & asOBJ_VALUE)
+	// Must be the correct kind of value/reference type
+	if ((bool)(OriginalObjectType->flags & asOBJ_VALUE) != bTargetIsValueType)
 		return original;
 
 	// Need to make sure the new type is a subclass of the original type, otherwise this is invalid
-	if (bDoTypeCheck && !DetermineObjectType->DerivesOrShadows(OriginalObjectType))
+	if (bDoTypeCheck && !bTargetIsValueType && !DetermineObjectType->DerivesOrShadows(OriginalObjectType))
 		return original;
 
 	if (DetermineObjectType == OriginalObjectType)

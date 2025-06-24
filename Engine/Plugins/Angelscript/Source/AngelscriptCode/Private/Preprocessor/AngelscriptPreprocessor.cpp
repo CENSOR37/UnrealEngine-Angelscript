@@ -783,6 +783,21 @@ void FAngelscriptPreprocessor::DetectClasses(FFile& File, FChunk& Chunk)
 			}
 		}
 	}
+	else if (Chunk.Type == EChunkType::Struct)
+	{
+		FString ClassVar = FString::Printf(TEXT("__StaticType_%s"), *ClassDesc->ClassName);
+		ClassDesc->StaticClassGlobalVariableName = ClassVar;
+
+		if (ClassDesc->Namespace.IsSet())
+		{
+			File.GeneratedCode.Add(FString::Printf(TEXT("namespace %s { const TStructType<FScriptStructWildcard> %s; }"),
+				*ClassDesc->Namespace.GetValue(), *ClassVar));
+		}
+		else
+		{
+			File.GeneratedCode.Add(FString::Printf(TEXT("const TStructType<FScriptStructWildcard> %s;"), *ClassVar));
+		}
+	}
 }
 
 TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsClass(FFile& File)

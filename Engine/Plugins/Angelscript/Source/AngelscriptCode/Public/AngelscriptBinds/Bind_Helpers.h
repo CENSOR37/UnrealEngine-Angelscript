@@ -1,5 +1,7 @@
 #pragma once
 #include "CoreMinimal.h"
+#include "StructUtils/InstancedStruct.h"
+#include "AngelscriptAnyStructParameter.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -189,5 +191,69 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 	{
 		FBoolProperty* Prop = (FBoolProperty*)Function->userData;
 		return Prop->SetPropertyValue_InContainer(Container, Value);
+	}
+};
+
+struct FScriptStructType
+{
+	UScriptStruct* Struct = nullptr;
+};
+
+struct ANGELSCRIPTCODE_API FAngelscriptStructTypeHelpers
+{
+	static void Construct(FScriptStructType* Ptr)
+	{
+		new (Ptr) FScriptStructType();
+	}
+
+	static void CopyConstruct(FScriptStructType* Ptr, FScriptStructType& Other)
+	{
+		new (Ptr) FScriptStructType();
+		Ptr->Struct = Other.Struct;
+	}
+
+	static UScriptStruct* GetStruct(FScriptStructType* Ptr)
+	{
+		return Ptr->Struct;
+	}
+
+	static bool IsValid(FScriptStructType* Ptr)
+	{
+		return Ptr->Struct != nullptr;
+	}
+
+	static bool OpEquals(FScriptStructType* Ptr, FScriptStructType& Other)
+	{
+		return Ptr->Struct == Other.Struct;
+	}
+
+	static bool OpEqualsStruct(FScriptStructType* Ptr, UScriptStruct* Other)
+	{
+		return Ptr->Struct == Other;
+	}
+};
+
+struct ANGELSCRIPTCODE_API FAngelscriptInstancedStructHelpers
+{
+	static FInstancedStruct Make(const uint8* Data, const int TypeId);
+	static void ImplicitConstructAnyStruct(FAngelscriptAnyStructParameter* Self, const uint8* Data, const int TypeId);
+	static void ImplicitConstructAnyStructFromInstancedStruct(FAngelscriptAnyStructParameter* Self, const FInstancedStruct& InstancedStruct);
+	static void InitializeAs_Struct(FInstancedStruct* Self, const uint8* Data, const int TypeId);
+	static void InitializeAs_Default(FInstancedStruct* Self, UScriptStruct* StructType)
+	{
+		Self->InitializeAs(StructType);
+	}
+
+	static void* GetMemory(FInstancedStruct* Self, const UScriptStruct* StructType);
+
+	static bool Contains(FInstancedStruct* Self, const UScriptStruct* StructType)
+	{
+		if (!Self->IsValid())
+			return false;
+
+		if (StructType != Self->GetScriptStruct())
+			return false;
+
+		return true;
 	}
 };

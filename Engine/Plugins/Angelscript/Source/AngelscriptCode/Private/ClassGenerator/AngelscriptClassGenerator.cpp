@@ -2591,6 +2591,7 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 
 	ClassDesc->Struct = NewStruct;
 	ClassData.ReplacedStruct = ReplacedStruct;
+	SetScriptStaticStruct(ClassDesc, NewStruct);
 }
 
 void FAngelscriptClassGenerator::CreateFullReloadDelegate(FModuleData& Module, FDelegateData& Delegate)
@@ -3851,6 +3852,8 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& ModuleData, 
 			auto OldProperty = ClassData.OldClass->GetProperty(PropDesc->PropertyName);
 			PropDesc->bHasUnrealProperty = OldProperty.IsValid() && OldProperty->bHasUnrealProperty;
 		}
+
+		SetScriptStaticStruct(ClassDesc, Struct);
 	}
 }
 
@@ -4748,6 +4751,35 @@ void FAngelscriptClassGenerator::SetScriptStaticClass(TSharedPtr<FAngelscriptCla
 
 	void* VarAddr = Property->GetAddressOfValue();
 	**(TSubclassOf<UObject>**)VarAddr = Class;
+}
+
+void FAngelscriptClassGenerator::SetScriptStaticStruct(TSharedPtr<FAngelscriptClassDesc> ClassDesc, UScriptStruct* Struct)
+{
+	if (ClassDesc->ScriptType == nullptr)
+		return;
+
+	// AngelscriptPreprocessor added a global UScriptStruct variable in script
+	// that it expects us to fill in with the struct we generate
+	asCModule* ScriptModule = (asCModule*)ClassDesc->ScriptType->GetModule();
+
+	asSNameSpace* ScriptNamespace = nullptr;
+	if (ClassDesc->Namespace.IsSet())
+		ScriptNamespace = ScriptModule->engine->FindNameSpace(TCHAR_TO_ANSI(*ClassDesc->Namespace.GetValue()));
+	else
+		ScriptNamespace = ScriptModule->defaultNamespace;
+
+	asCGlobalProperty* Property = ScriptModule->scriptGlobals.FindFirst(
+		TCHAR_TO_ANSI(*ClassDesc->StaticClassGlobalVariableName),
+		ScriptNamespace
+	);
+	if (Property == nullptr)
+	{
+		ensure(false);
+		return;
+	}
+
+	void* VarAddr = Property->GetAddressOfValue();
+	**(UScriptStruct***)VarAddr = Struct;
 }
 
 void FAngelscriptClassGenerator::CleanupRemovedClass(TSharedPtr<FAngelscriptClassDesc> ClassDesc)

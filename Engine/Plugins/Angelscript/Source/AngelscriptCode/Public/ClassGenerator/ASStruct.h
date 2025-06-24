@@ -46,3 +46,10 @@ public:
 	void PrepareCppStructOps() override;
 	ICppStructOps* CreateCppStructOps();
 };
+
+// Wildcard struct used to enable DeterminesOutputType support for structs
+USTRUCT(BlueprintType)
+struct FScriptStructWildcard
+{
+	GENERATED_BODY()
+};
