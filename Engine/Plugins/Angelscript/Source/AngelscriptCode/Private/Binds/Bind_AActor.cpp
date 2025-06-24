@@ -202,7 +202,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AActor_Base((int32)FAngelscrip
 		});
 
 		if (FAngelscriptManager::ConfigSettings->DeprecateOldActorGenericMethods == EAngelscriptDeprecationMode::Deprecated)
-			AActor_.DeprecatePreviousBind("Use GetComponentsByTag that returns an array instead");
+			AActor_.DeprecatePreviousBind("Use GetComponentsByClassWithTag that returns an array instead");
 	}
 
 #if !WITH_ANGELSCRIPT_HAZE
@@ -461,12 +461,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Actors((int32)FAngelscriptBind
 			return;
 		}
 
-		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
-	});
-
-	FAngelscriptBinds::BindGlobalFunction("void __Actor_GetAllByClass(UClass Class, ?& OutActors)",
-	[](UClass* ActorClass, TArray<AActor*>& OutActors, int TypeId)
-	{
 		UGameplayStatics::GetAllActorsOfClass(FAngelscriptManager::CurrentWorldContext, ActorClass, OutActors);
 	});
 
