@@ -2169,11 +2169,13 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		{
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = false;
+			PropDesc->bEditConst = false;
 		}
 		else if (Spec.Name == PP_NAME_NotEditable)
 		{
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = false;
+			PropDesc->bEditConst = false;
 		}
 		else if (Spec.Name == PP_NAME_EditConst)
 		{
