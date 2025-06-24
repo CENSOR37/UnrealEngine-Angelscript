@@ -1721,6 +1721,7 @@ ECompileResult FAngelscriptManager::CompileModules(ECompileType CompileType, con
 {
 	// We allocate from the memstack in the script compiler, so use a MemMark to deallocate everything at the end
 	FMemMark MemoryMark(FMemStack::Get());
+	TGuardValue<bool> ScopeIsCompilingModules(bIsCompilingModules, true);
 
 	FAngelscriptCompilationDelegate& PreCompileDelegate = FAngelscriptCodeModule::GetPreCompile();
 	if (PreCompileDelegate.IsBound())
@@ -3730,6 +3731,43 @@ void LogAngelscriptException(const ANSICHAR* ExceptionString)
 				Trace.Num() >= 2 ? *Trace[1] : TEXT("")),
 			true, false,
 			FLinearColor::Red, 30.f);
+	}
+
+	// If we are in the middle of a hotreload or compilation step, show the exception as a compile error as well
+	// This happens if an exception occurs within a default statement when creating a CDO, for example
+	if (FAngelscriptManager::Get().bIsCompilingModules)
+	{
+		asCContext* Context = (asCContext*)asGetActiveContext();
+		if (Context != nullptr)
+		{
+			int32 FrameCount = FMath::Min((int32)Context->GetCallstackSize(), 64);
+			int LineNumber = 0;
+			int ColumnNumber = 0;
+			const char* SectionName = nullptr;
+			for (int32 i = 0; i < FrameCount; ++i)
+			{
+				asCScriptFunction* FrameFunction = (asCScriptFunction*)Context->GetFunction(i);
+				if (FrameFunction != nullptr && FrameFunction->module != nullptr)
+				{
+					LineNumber = Context->GetLineNumber(i, &ColumnNumber, &SectionName);
+					break;
+				}
+			}
+
+			if (SectionName != nullptr)
+			{
+				FAngelscriptManager& Manager = FAngelscriptManager::Get();
+
+				FAngelscriptManager::FDiagnostic Diagnostic;
+				Diagnostic.Message = ANSI_TO_TCHAR(ExceptionString);
+				Diagnostic.Row = LineNumber;
+				Diagnostic.Column = ColumnNumber;
+				Diagnostic.bIsError = true;
+				Diagnostic.bIsInfo = false;
+
+				Manager.ScriptCompileError(ANSI_TO_TCHAR(SectionName), Diagnostic);
+			}
+		}
 	}
 
 #if !WITH_EDITOR && WITH_ANGELSCRIPT_HAZE
