@@ -84,7 +84,7 @@ public:
 	 * The newer alternative does not require the StaticClass call, the class name can be used directly.
 	 */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
-	EAngelscriptDeprecationMode StaticClassDeprecation = EAngelscriptDeprecationMode::Allowed;
+	EAngelscriptDeprecationMode StaticClassDeprecation = EAngelscriptDeprecationMode::Deprecated;
 
 	/* Whether we should use the ScriptName meta tag for namespaced binds if available. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Backwards Compatibility", Meta = (ConfigRestartRequired = true))
