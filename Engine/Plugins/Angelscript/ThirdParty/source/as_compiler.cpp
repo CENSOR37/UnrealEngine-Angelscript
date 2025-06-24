@@ -7451,10 +7451,6 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		cost = asCC_INT_TO_DOUBLE_CONV;
 	else if (to.IsFloat32Type() && ((ctx->type.dataType.IsIntegerType() || ctx->type.dataType.IsUnsignedType()) && !ctx->type.dataType.IsEnumType()))
 		cost = asCC_INT_TO_FLOAT_CONV;
-	else if( to.IsUnsignedType() && ctx->type.dataType.IsIntegerType() )
-		cost = asCC_SIGNED_CONV;
-	else if( to.IsIntegerType() && ctx->type.dataType.IsUnsignedType() )
-		cost = asCC_SIGNED_CONV;
 	else if ( ctx->type.dataType.IsFloat32Type() && to.IsFloat64Type() )
 	{
 		if (ctx->type.isConstant)
@@ -7469,8 +7465,35 @@ asUINT asCCompiler::ImplicitConvPrimitiveToPrimitive(asCExprContext *ctx, const 
 		else
 			cost = asCC_DOUBLE_NARROW_TO_FLOAT_CONV;
 	}
-	else if( to.GetSizeInMemoryBytes() != ctx->type.dataType.GetSizeInMemoryBytes() )
-		cost = asCC_PRIMITIVE_SIZE_CONV;
+	else if( to.GetSizeInMemoryBytes() < ctx->type.dataType.GetSizeInMemoryBytes() )
+	{
+		if (ctx->type.isConstant && ctx->type.CanConstantFitInDataType(to))
+			cost = asCC_INT_CONSTANT_NARROW_CONV;
+		else
+			cost = asCC_INTEGER_NARROW_CONV;
+	}
+	else if( (to.IsUnsignedType() && ctx->type.dataType.IsIntegerType())	
+			|| (to.IsIntegerType() && ctx->type.dataType.IsUnsignedType()))
+	{
+		if (ctx->type.isConstant && ctx->type.CanConstantFitInDataType(to))
+		{
+			if (to.GetSizeInMemoryBytes() == ctx->type.dataType.GetSizeInMemoryBytes())
+				cost = asCC_INT_CONSTANT_SIGNED_CONV;
+			else
+				cost = asCC_INT_CONSTANT_SIGNED_SIZE_CONV;
+		}
+		else
+		{
+			cost = asCC_SIGNED_CONV;
+		}
+	}
+	else if( to.GetSizeInMemoryBytes() > ctx->type.dataType.GetSizeInMemoryBytes() )
+	{
+		if (ctx->type.isConstant && ctx->type.CanConstantFitInDataType(to))
+			cost = asCC_INT_CONSTANT_WIDEN_CONV;
+		else
+			cost = asCC_INTEGER_WIDEN_CONV;
+	}
 
 	// Start by implicitly converting constant values
 	if( ctx->type.isConstant )
@@ -18613,6 +18636,58 @@ asQWORD asCExprValue::GetConstantData()
 	else
 		qw = qwordValue;
 	return qw;
+}
+
+bool asCExprValue::CanConstantFitInDataType(const asCDataType& other)
+{
+	if (dataType.IsUnsignedType())
+	{
+		uint64 ConstantValue = GetConstantData();
+		switch (other.GetTokenType())
+		{
+		case ttInt8:
+			return ConstantValue <= MAX_int8;
+		case ttInt16:
+			return ConstantValue <= MAX_int16;
+		case ttInt:
+			return ConstantValue <= MAX_int32;
+		case ttInt64:
+			return ConstantValue <= MAX_int64;
+		case ttUInt8:
+			return ConstantValue <= MAX_uint8;
+		case ttUInt16:
+			return ConstantValue <= MAX_uint16;
+		case ttUInt:
+			return ConstantValue <= MAX_uint32;
+		case ttUInt64:
+			return true;
+		}
+	}
+	else
+	{
+		int64 ConstantValue = (int64)GetConstantData();
+		switch (other.GetTokenType())
+		{
+		case ttInt8:
+			return ConstantValue >= MIN_int8 && ConstantValue <= MAX_int8;
+		case ttInt16:
+			return ConstantValue >= MIN_int16 && ConstantValue <= MAX_int16;
+		case ttInt:
+			return ConstantValue >= MIN_int32 && ConstantValue <= MAX_int32;
+		case ttInt64:
+			return true;
+		case ttUInt8:
+			return ConstantValue >= MIN_uint8 && ConstantValue <= MAX_uint8;
+		case ttUInt16:
+			return ConstantValue >= MIN_uint16 && ConstantValue <= MAX_uint16;
+		case ttUInt:
+			return ConstantValue >= MIN_uint32 && ConstantValue <= MAX_uint32;
+		case ttUInt64:
+			return ConstantValue >= 0;
+		}
+	}
+
+	return false;
 }
 
 void asCExprValue::SetUndefinedFuncHandle(asCScriptEngine *engine)

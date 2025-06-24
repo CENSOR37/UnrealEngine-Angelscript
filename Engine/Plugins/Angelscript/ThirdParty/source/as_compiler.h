@@ -83,6 +83,7 @@ struct asCExprValue
 
 	void SetConstantData(const asCDataType &dataType, asQWORD value);
 	asQWORD GetConstantData();
+	bool CanConstantFitInDataType(const asCDataType& dataType);
 
 	void SetNullConstant();
 	void SetUndefinedFuncHandle(asCScriptEngine *engine);
@@ -212,11 +213,16 @@ enum EConvCost
 	asCC_CONST_CONV,
 	asCC_FLOAT_CONSTANT_WIDEN_CONV,
 	asCC_FLOAT_CONSTANT_NARROW_CONV,
-	asCC_INT_TO_DOUBLE_CONV,
 	asCC_FLOAT_WIDEN_TO_DOUBLE_CONV,
-	asCC_INT_TO_FLOAT_CONV,
-	asCC_PRIMITIVE_SIZE_CONV,
+	asCC_INTEGER_WIDEN_CONV,
+	asCC_INT_CONSTANT_WIDEN_CONV,
+	asCC_INT_CONSTANT_NARROW_CONV,
+	asCC_INT_CONSTANT_SIGNED_CONV,
+	asCC_INT_CONSTANT_SIGNED_SIZE_CONV,
 	asCC_SIGNED_CONV,
+	asCC_INT_TO_DOUBLE_CONV,
+	asCC_INT_TO_FLOAT_CONV,
+	asCC_INTEGER_NARROW_CONV,
 	asCC_SHADOW_CONV,
 	asCC_DOUBLE_NARROW_TO_FLOAT_CONV,
 	asCC_REF_CONV,
