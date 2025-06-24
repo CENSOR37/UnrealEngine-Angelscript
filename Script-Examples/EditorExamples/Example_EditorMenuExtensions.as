@@ -7,7 +7,7 @@
 class UExampleActorMenuExtension : UScriptActorMenuExtension
 {
 	// Specify one or more classes for which the menu options show 
-	default SupportedClasses.Add(AActor::StaticClass());
+	default SupportedClasses.Add(AActor);
 
 	// Every function with the CallInEditor specifier will become a context menu option
 	UFUNCTION(CallInEditor)
@@ -48,7 +48,7 @@ class UExampleActorMenuExtension : UScriptActorMenuExtension
 class UExampleAssetMenuExtension : UScriptAssetMenuExtension
 {
 	// These options should only show up for textures
-	default SupportedClasses.Add(UTexture2D::StaticClass());
+	default SupportedClasses.Add(UTexture2D);
 
 	// When clicked, will be called once for every selected texture asset
 	UFUNCTION(CallInEditor, Category = "Example Texture Actions")
