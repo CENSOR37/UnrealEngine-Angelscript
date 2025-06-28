@@ -30,6 +30,7 @@
 #include "Testing/LatentAutomationCommandClientExecutor.h"
 #include "Tests/AutomationCommon.h"
 #include "GameFramework/PlayerController.h"
+#include "Framework/Docking/TabManager.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
