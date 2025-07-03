@@ -8,6 +8,6 @@ class AExample_GASCharacter : AAngelscriptGASCharacter
 	void BeginPlay()
 	{
 		// This is how we register an attribute set with an actor.
-		AbilitySystem.RegisterAttributeSet(UExample_GASAttributes::StaticClass());
+		AbilitySystem.RegisterAttributeSet(UExample_GASAttributes);
 	}
 };
