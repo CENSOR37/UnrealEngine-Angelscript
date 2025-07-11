@@ -1105,10 +1105,11 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			FAngelscriptDocs::AddUnrealDocumentationForProperty(Binds.GetTypeInfo()->GetTypeId(), Property->GetOffset_ForUFunction(), Tooltip);
 #endif
 
-		bool bHasGetter = Binds.HasGetter(PropertyName, false);
-		bool bHasSetter = Binds.HasSetter(PropertyName, false);
+		const bool bPropertyHasSetterOrGetter = Property->HasSetterOrGetter();
+		bool bHasGetter = Binds.HasGetter(PropertyName, bPropertyHasSetterOrGetter);
+		bool bHasSetter = Binds.HasSetter(PropertyName, bPropertyHasSetterOrGetter);
 
-		if (!Property->HasSetterOrGetter())
+		if (!bPropertyHasSetterOrGetter)
 		{
 			if (Usage.Type->BindProperty(Usage, Params, Property))
 			{
@@ -1139,7 +1140,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			bIsEditorOnly = true;
 #endif
 
-		if (bHasSetter || bHasGetter || Property->HasSetterOrGetter())
+		if (bHasSetter || bHasGetter || bPropertyHasSetterOrGetter)
 		{
 			DBProp.bGeneratedGetter = !bHasGetter && Params.bCanRead;
 			DBProp.bGeneratedSetter = !bHasSetter && (Params.bCanWrite || Params.bCanEdit);
