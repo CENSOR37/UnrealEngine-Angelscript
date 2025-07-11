@@ -959,6 +959,15 @@ void FAngelscriptManager::InitialCompile()
 			bUseHotReloadCheckerThread = true;
 			StartHotReloadThread();
 
+			auto OpenScriptButton = SNew(SButton)
+				.Text(FText::FromString("Open Angelscript workspace (VS Code)"))
+				.OnClicked_Lambda([]() -> FReply
+				{
+					const FString ScriptPath = FPaths::ProjectDir() / TEXT("Script");
+					FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ScriptPath));
+					return FReply::Handled();
+				});
+			
 			auto PromptWindow = SNew(SWindow)
 				.Title(FText::FromString("Angelscript Compile Errors"))
 				.ClientSize(FVector2D(800, 600))
@@ -968,12 +977,28 @@ void FAngelscriptManager::InitialCompile()
 			PromptWindow->SetContent(
 				SNew(SBorder)
 				[
-					SNew(SScrollBox)
-					+ SScrollBox::Slot()
-						.Padding(10.f)
+					SNew(SVerticalBox)
+
+					// Scrollable compile diagnostics
+					+ SVerticalBox::Slot()
+					.FillHeight(1.f)
+					.Padding(10.f)
+					[
+						SNew(SScrollBox)
+						+ SScrollBox::Slot()
 						[
 							PromptText
 						]
+					]
+
+					// Open angelscript workspace button
+					+ SVerticalBox::Slot()
+					.AutoHeight()
+					.Padding(10.f, 5.f, 10.f, 10.f)
+					.HAlign(HAlign_Right)
+					[
+						OpenScriptButton
+					]
 				]);
 
 			auto TickHandle = FSlateApplication::Get().GetOnModalLoopTickEvent().AddLambda([&](float DeltaTime)
