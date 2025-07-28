@@ -1171,7 +1171,7 @@ namespace uba
 			}
 			else
 			{
-				success = m_storage.FakeCopy(casKey, destination.data);
+				success = m_storage.FakeCopy(casKey, destination.data, 0, 0, attributes);
 				if (!success)
 					m_logger.Error(TC("Failed to fake copy cas from %s to %s (%s)"), CasKeyString(casKey).str, destination.data, GetProcessDescription(processId).c_str());
 				SCOPED_WRITE_LOCK(m_receivedFilesLock, lock);

@@ -12,6 +12,18 @@ namespace uba
 	{
 	}
 
+	struct NetworkServer::Client
+	{
+	public:
+		Client(const Guid& uid_, u32 id_) : uid(uid_), id(id_) {}
+		Guid uid;
+		u32 id;
+		u32 queuedConnectionCount = 0;
+		Atomic<u32> refCount;
+		Atomic<u32> connectionCount;
+		Atomic<u64> sendBytes;
+		Atomic<u64> recvBytes;
+	};
 
 	struct NetworkServer::WorkerContext
 	{
@@ -157,17 +169,33 @@ namespace uba
 		{
 			Disconnect(TC("Stop"));
 
-			u64 startTimer = GetTime();
+			u64 startTime = GetTime();
+			bool waitReported = false;
 			while (m_activeWorkerCount)
 			{
-				if (TimeToMs(GetTime() - startTimer) > 3000)
+				u64 waitTime = GetTime() - startTime;
+				u64 waitTimeMs = TimeToMs(waitTime);
+				if (waitTimeMs < 5*1000)
 				{
-					m_server.m_logger.Error(TC("Connection %u has waited 3 seconds to stop... something is stuck (Active worker count: %u)"), m_id, m_activeWorkerCount.load());
-					PrintAllCallstacks(m_server.m_logger);
-					return false;
+					Sleep(5);
+					continue;
 				}
-				Sleep(1);
+
+				if (!waitReported)
+				{
+					waitReported = true;
+					m_server.m_logger.Warning(TC("Connection %u has waited %s to stop... something is stuck (Active worker count: %u)"), m_id, TimeToText(waitTime).str, m_activeWorkerCount.load());
+					PrintAllCallstacks(m_server.m_logger);
+				}
+
+				if (waitTimeMs > 60*1000) // Wait 60 seconds
+					return false;
+
+				Sleep(200);
 			}
+
+			if (waitReported)
+				m_server.m_logger.Info(TC("Connection %u wait for active workers ended after %s"), m_id, TimeToText(GetTime() - startTime).str);
 
 			if (!m_disconnectCallbackCalled.IsSet(30*1000)) // This should never time out!
 			{
@@ -178,13 +206,19 @@ namespace uba
 			return true;
 		}
 
-		bool SendInitialResponse(u8 value)
+		bool SendInitialResponse(u8 value, const Guid& cryptoIV = {})
 		{
-			u8 data[32];
+			u8 data[33];
 			*data = value;
 			*(Guid*)(data+1) = m_server.m_uid;
+			u32 dataSize = 1 + sizeof(Guid);
+			if (m_cryptoKey != InvalidCryptoKey)
+			{
+				*(Guid*)(data+17) = cryptoIV;
+				dataSize += sizeof(Guid);
+			}
 			NetworkBackend::SendContext context(NetworkBackend::SendFlags_Async);
-			return m_backend.Send(m_server.m_logger, m_backendConnection, data, 1 + sizeof(Guid), context, TC("UidResponse"));
+			return m_backend.Send(m_server.m_logger, m_backendConnection, data, dataSize, context, TC("UidResponse"));
 		}
 
 		static bool ReceiveHandshakeHeader(void* context, const Guid& connectionUid, u8* headerData, void*& outBodyContext, u8*& outBodyData, u32& outBodySize)
@@ -210,7 +244,8 @@ namespace uba
 			{
 				u8 temp[sizeof(EncryptionHandshakeString)];
 				memcpy(temp, handshakeData, sizeof(temp));
-				if (!Crypto::Decrypt(logger, key, temp, sizeof(EncryptionHandshakeString)))
+				Guid initVector;
+				if (!Crypto::Decrypt(logger, key, temp, sizeof(EncryptionHandshakeString), initVector))
 					return false;
 				return memcmp(temp, EncryptionHandshakeString, sizeof(EncryptionHandshakeString)) == 0;
 			};
@@ -241,6 +276,7 @@ namespace uba
 						continue;
 					keyGuard.Cancel();
 					conn.m_cryptoKey = key;
+					conn.m_cryptoUserData = entry.userData;
 					break;
 				}
 				if (conn.m_cryptoKey == InvalidCryptoKey)
@@ -307,7 +343,17 @@ namespace uba
 			if (server.m_useKeepAlive)
 				conn.m_backend.SetRecvTimeout(conn.m_backendConnection, KeepAliveIdleSeconds*1000, context, RecvTimeout);
 
-			if (!conn.SendInitialResponse(0))
+			Guid cryptoIV;
+			if (conn.m_cryptoKey != InvalidCryptoKey)
+			{
+				CreateGuid(cryptoIV);
+				conn.m_cryptoIV = cryptoIV;
+				Guid initVector;
+				if (!Crypto::Encrypt(server.m_logger, conn.m_cryptoKey, (u8*)&cryptoIV, sizeof(cryptoIV), initVector))
+					return false;
+			}
+
+			if (!conn.SendInitialResponse(0, cryptoIV))
 				return false;
 
 			SCOPED_FUTEX(conn.m_shutdownLock, shutdownLock);
@@ -469,6 +515,7 @@ namespace uba
 		Client* m_client = nullptr;
 		sockaddr m_remoteSockAddr;
 		CryptoKey m_cryptoKey;
+		Guid m_cryptoIV;
 		Event m_disconnectCallbackCalled;
 		Atomic<int> m_activeWorkerCount;
 		Atomic<int> m_disconnectCalled;
@@ -481,6 +528,8 @@ namespace uba
 		Timer m_sendTimer;
 		Timer m_encryptTimer;
 		Timer m_decryptTimer;
+
+		u64 m_cryptoUserData = 0;
 
 		Connection(const Connection& o) = delete;
 		void operator=(const Connection& o) = delete;
@@ -510,6 +559,12 @@ namespace uba
 		#endif
 	}
 
+	u64 ConnectionInfo::GetCryptoUserData() const
+	{
+		auto& conn = *(NetworkServer::Connection*)internalData;
+		return conn.m_cryptoUserData;
+	}
+
 	bool ConnectionInfo::ShouldDisconnect() const
 	{
 		auto& conn = *(NetworkServer::Connection*)internalData;
@@ -535,7 +590,8 @@ namespace uba
 		if (cryptoKey)
 		{
 			TimerScope ts(connection.m_decryptTimer);
-			if (!Crypto::Decrypt(server.m_logger, cryptoKey, context.buffer.data(), context.dataSize))
+			Guid iv = connection.m_cryptoIV;
+			if (!Crypto::Decrypt(server.m_logger, cryptoKey, context.buffer.data(), context.dataSize, iv))
 			{
 				connection.SetShouldDisconnect();
 				connection.Release();
@@ -587,7 +643,8 @@ namespace uba
 			{
 				TimerScope ts(connection.m_encryptTimer);
 				u8* bodyData = writer.GetData() + HeaderSize;
-				if (!Crypto::Encrypt(server.m_logger, cryptoKey, bodyData, bodySize))
+				Guid iv = connection.m_cryptoIV;
+				if (!Crypto::Encrypt(server.m_logger, cryptoKey, bodyData, bodySize, iv))
 				{
 					connection.SetShouldDisconnect();
 					size = MessageErrorSize;
@@ -778,13 +835,13 @@ namespace uba
 		m_workersEnabled = true;
 	}
 
-	bool NetworkServer::RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime)
+	bool NetworkServer::RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime, u64 cryptoUserData)
 	{
 		CryptoKey key = Crypto::CreateKey(m_logger, cryptoKey128);
 		if (key == InvalidCryptoKey)
 			return false;
 		SCOPED_FUTEX(m_cryptoKeysLock, lock);
-		m_cryptoKeys.push_back(CryptoEntry{key, expirationTime});
+		m_cryptoKeys.push_back(CryptoEntry{key, expirationTime, cryptoUserData});
 		return true;
 	}
 
@@ -829,7 +886,7 @@ namespace uba
 					Crypto::DestroyKey(cryptoKey);
 				done.Set();
 				return 0;
-			});
+			}, TC("UbaAddConSrv"));
 
 		done.IsSet();
 		return success;
@@ -970,6 +1027,33 @@ namespace uba
 		return m_maxWorkerCount;
 	}
 
+	bool NetworkServer::FlushWork(u32 timeoutMs)
+	{
+		u64 start = GetTime();
+		if (!timeoutMs)
+			timeoutMs = 2*60*60*1000; // Two hours is the same as forever
+
+		while (true)
+		{
+			SCOPED_FUTEX_READ(m_additionalWorkLock, lock1);
+			bool noAdditionalWork = m_additionalWork.empty();
+			lock1.Leave();
+
+			SCOPED_FUTEX_READ(m_availableWorkersLock, lock2);
+			bool noActiveWorkers = !m_firstActiveWorker;
+			lock2.Leave();
+
+			if (noAdditionalWork && noActiveWorkers)
+				return true;
+
+			Sleep(50);
+
+			u64 delta = GetTime() - start;
+			if (TimeToMs(delta) > timeoutMs)
+				return m_logger.Error(TC("NetworkServer::FlushWork timed out after %s"), TimeToText(delta).str);
+		}
+	}
+
 	MutableLogger& NetworkServer::GetLogger()
 	{
 		return m_logger;
@@ -1018,14 +1102,26 @@ namespace uba
 		out.connectionCount += c.connectionCount;
 	}
 
-	bool NetworkServer::IsConnected(u32 clientId)
+	bool NetworkServer::IsConnectedSlow(u32 clientId)
 	{
 		SCOPED_READ_LOCK(m_clientsLock, lock);
 		auto findIt = m_clients.find(clientId);
 		if (findIt == m_clients.end())
 			return false;
 		Client& c = findIt->second;
-		return c.connectionCount > 0;
+		if (c.connectionCount == 0)
+			return false;
+		lock.Leave();
+
+		SCOPED_READ_LOCK(m_connectionsLock, lock2);
+		for (auto& con : m_connections)
+		{
+			if (con.m_client != &c)
+				continue;
+			if (!con.m_disconnectCalled)
+				return true;
+		}
+		return false;
 	}
 
 	void NetworkServer::ResetTotalStats()
@@ -1137,7 +1233,8 @@ namespace uba
 			{
 				TimerScope ts(connection.m_encryptTimer);
 				u8* bodyData = writer.GetData() + HeaderSize;
-				if (!Crypto::Encrypt(m_logger, connection.m_cryptoKey, bodyData, bodySize))
+				Guid iv = connection.m_cryptoIV;
+				if (!Crypto::Encrypt(m_logger, connection.m_cryptoKey, bodyData, bodySize, iv))
 				{
 					connection.SetShouldDisconnect();
 					return false;

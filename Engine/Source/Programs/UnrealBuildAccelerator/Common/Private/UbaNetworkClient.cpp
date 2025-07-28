@@ -20,6 +20,23 @@ namespace uba
 		table.GetValueAsU32(desiredConnectionCount, TC("DesiredConnectionCount"));
 	}
 
+	struct NetworkClient::Connection
+	{
+		Connection(NetworkClient& o) : owner(o), disconnectedEvent(true) {}
+		NetworkClient& owner;
+		void* backendConnection = nullptr;
+		Atomic<u32> connected;
+		Event disconnectedEvent;
+		NetworkBackend* backend = nullptr;
+		Guid cryptoIV;
+
+		#if UBA_TRACK_NETWORK_TIMES
+		Atomic<u64> lastSendTime;
+		Atomic<u64> lastHeaderRecvTime;
+		Atomic<u64> lastBodyRecvTime;
+		#endif
+	};
+
 	NetworkClient::NetworkClient(bool& outCtorSuccess, const NetworkClientCreateInfo& info, const tchar* name)
 	: WorkManagerImpl(info.workerCount == ~0u ? GetLogicalProcessorCount() : info.workerCount, TC("UbaWrk/NetClnt"))
 	,	m_logWriter(info.logWriter)
@@ -106,27 +123,47 @@ namespace uba
 				rc.exitScopeEvent.Set();
 			});
 
-		backend.SetRecvCallbacks(backendConnection, &rc, 1 + sizeof(Guid), [](void* context, const Guid& connectionUid, u8* headerData, void*& outBodyContext, u8*& outBodyData, u32& outBodySize)
+		u32 recvSize = 1 + sizeof(Guid);
+		if (m_cryptoKey !=InvalidCryptoKey)
+			recvSize += sizeof(Guid);
+
+		backend.SetRecvCallbacks(backendConnection, &rc, recvSize, [](void* context, const Guid& connectionUid, u8* headerData, void*& outBodyContext, u8*& outBodyData, u32& outBodySize)
 			{
 				auto& rc = *(RecvContext*)context;
+				NetworkClient& client = rc.client;
+
 				rc.error = *headerData;
 				Guid serverUid = *(Guid*)(headerData+1);
+				Guid cryptoIV;
+				
+				CryptoKey key = client.m_cryptoKey;
+				if (key !=InvalidCryptoKey)
+					cryptoIV = *(Guid*)(headerData+17);
 
 				if (serverUid == Guid())
 					rc.error = 5;
 
 				if (!rc.error)
 				{
-					SCOPED_FUTEX(rc.client.m_serverUidLock, lock);
-					if (rc.client.m_serverUid == Guid())
-						rc.client.m_serverUid = serverUid;
-					else if (rc.client.m_serverUid != serverUid) // Seems like two different servers tried to connect to this client.. keep the first one and ignore the others
+					SCOPED_FUTEX(client.m_serverUidLock, lock);
+					if (client.m_serverUid == Guid())
+						client.m_serverUid = serverUid;
+					else if (client.m_serverUid != serverUid) // Seems like two different servers tried to connect to this client.. keep the first one and ignore the others
 						rc.error = 6;
 				}
 
 				if (!rc.error)
-					if (!rc.client.ConnectedCallback(rc.backend, rc.backendConnection))
+				{
+					if (key != InvalidCryptoKey)
+					{
+						Guid initVector;
+						if (!Crypto::Decrypt(client.m_logger, key, (u8*)&cryptoIV, sizeof(cryptoIV), initVector))
+							return false;
+					}
+
+					if (!client.ConnectedCallback(rc.backend, rc.backendConnection, cryptoIV))
 						rc.error = 4;
+				}
 
 				if (rc.error != 0)
 					return false;
@@ -139,13 +176,14 @@ namespace uba
 
 
 		StackBinaryWriter<1024> handshakeData;
-		if (m_cryptoKey)
+		if (m_cryptoKey != InvalidCryptoKey)
 		{
 			// If we have a crypto key we start by sending a predefined 128 bytes blob that is encrypted.
 			// If server decrypt it to the same blob, we're good on that part
 			u8* encryptedBuffer = handshakeData.AllocWrite(sizeof(EncryptionHandshakeString));//[1024];
 			memcpy(encryptedBuffer, EncryptionHandshakeString, sizeof(EncryptionHandshakeString));
-			if (!Crypto::Encrypt(m_logger, m_cryptoKey, encryptedBuffer, sizeof(EncryptionHandshakeString)))
+			Guid initVector;
+			if (!Crypto::Encrypt(m_logger, m_cryptoKey, encryptedBuffer, sizeof(EncryptionHandshakeString), initVector))
 				return false;
 		}
 
@@ -213,7 +251,7 @@ namespace uba
 		c.disconnectedEvent.Set();
 	}
 
-	bool NetworkClient::ConnectedCallback(NetworkBackend& backend, void* backendConnection)
+	bool NetworkClient::ConnectedCallback(NetworkBackend& backend, void* backendConnection, const Guid& cryptoIV)
 	{
 		SCOPED_WRITE_LOCK(m_connectionsLock, lock);
 		if (m_isDisconnecting)
@@ -223,6 +261,7 @@ namespace uba
 		connection->backendConnection = backendConnection;
 		connection->connected = 1;
 		connection->backend = &backend;
+		connection->cryptoIV = cryptoIV;
 
 		SCOPED_FUTEX(m_connectionsItLock, l); // Take this lock to make sure callbacks are set before connection is used
 		m_connectionsIt = --m_connections.end();
@@ -673,7 +712,8 @@ namespace uba
 		if (m_cryptoKey && bodySize)
 		{
 			TimerScope ts(m_encryptTimer);
-			if (!Crypto::Encrypt(m_logger, m_cryptoKey, data + SendHeaderSize, bodySize))
+			Guid iv = connection.cryptoIV;
+			if (!Crypto::Encrypt(m_logger, m_cryptoKey, data + SendHeaderSize, bodySize, iv))
 			{
 				message.m_error = 8;
 				OnDisconnected(connection, 8);
@@ -714,7 +754,8 @@ namespace uba
 			else if (m_cryptoKey && !message.m_error && message.m_responseSize)
 			{
 				TimerScope ts(m_decryptTimer);
-				if (!Crypto::Decrypt(m_logger, m_cryptoKey, (u8*)message.m_response, message.m_responseSize))
+				Guid iv = connection.cryptoIV;
+				if (!Crypto::Decrypt(m_logger, m_cryptoKey, (u8*)message.m_response, message.m_responseSize, iv))
 				{
 					message.m_error = 5;
 					OnDisconnected(connection, 5);
@@ -795,8 +836,10 @@ namespace uba
 		if (m_client->m_cryptoKey)
 		{
 			UBA_ASSERT(!response.GetPosition());
+			UBA_ASSERT(m_connection);
 			TimerScope ts(m_client->m_decryptTimer);
-			if (!Crypto::Decrypt(m_client->m_logger, m_client->m_cryptoKey, (u8*)m_response, m_responseSize))
+			Guid iv = m_connection->cryptoIV;
+			if (!Crypto::Decrypt(m_client->m_logger, m_client->m_cryptoKey, (u8*)m_response, m_responseSize, iv))
 			{
 				m_error = 10;
 				return false;

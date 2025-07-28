@@ -3,6 +3,7 @@
 #pragma once
 
 #include "UbaBinaryReaderWriter.h"
+#include "UbaFile.h"
 #include "UbaHash.h"
 #include "UbaNetworkMessage.h"
 #include <oodle2.h>
@@ -39,7 +40,7 @@ namespace uba
 
 	struct FileFetcher
 	{
-		bool RetrieveFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const tchar* destination, bool writeCompressed, MemoryBlock* destinationMem = nullptr);
+		bool RetrieveFile(Logger& logger, NetworkClient& client, const CasKey& casKey, const tchar* destination, bool writeCompressed, MemoryBlock* destinationMem = nullptr, u32 attributes = DefaultAttributes());
 
 		BufferSlots& m_bufferSlots;
 		StorageStats& m_stats;

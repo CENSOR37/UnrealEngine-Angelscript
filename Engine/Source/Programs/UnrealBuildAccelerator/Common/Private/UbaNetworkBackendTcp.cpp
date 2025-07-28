@@ -45,7 +45,7 @@
 
 namespace uba
 {
-	constexpr u32 MaxHeaderSize = 24;
+	constexpr u32 MaxHeaderSize = 33;
 
 	struct NetworkBackendTcp::ListenEntry
 	{

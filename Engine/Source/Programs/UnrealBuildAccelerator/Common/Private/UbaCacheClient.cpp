@@ -400,6 +400,15 @@ namespace uba
 							path.data, CasKeyString(oldKey).str, CasKeyString(newKey).str, fileEntry.size, fileEntry.lastWritten, ToString(fileEntry.verified), fileSize, fileInfo.lastWriteTime, info.GetDescription());
 					}
 				}
+
+				#if UBA_TRACK_IS_EXECUTABLE
+				if (isOutput)
+				{
+					auto& fileEntry = m_storage.GetOrCreateFileEntry(CaseInsensitiveFs ? ToStringKeyLower(path) : ToStringKey(path));
+					if (fileEntry.isExecutable)
+						casKey = AsExecutable(casKey, true);
+				}
+				#endif
 			}
 
 			UBA_ASSERT(IsCompressed(casKey));
@@ -841,6 +850,8 @@ namespace uba
 		FileFetcher fetcher { m_storage.m_bufferSlots, storageStats };
 		fetcher.m_errorOnFail = false;
 
+		u32 attributes = DefaultAttributes();
+
 		if (IsNormalized(casKey))
 		{
 			DowngradedLogger logger(m_connected, m_logger.m_writer, TC("UbaCacheClientNormalizedDownload"));
@@ -915,9 +926,17 @@ namespace uba
 		}
 		else
 		{
+			#if UBA_TRACK_IS_EXECUTABLE
+			if (IsExecutable(casKey))
+			{
+				casKey = AsExecutable(casKey, false); // Remove exec bit when fetching from casdb
+				attributes = DefaultAttributes(true);
+			}
+			#endif
+
 			DowngradedLogger logger(m_connected, m_logger.m_writer, TC("UbaCacheClientDownload"));
 			bool writeCompressed = m_session.ShouldStoreIntermediateFilesCompressed() && g_globalRules.FileCanBeCompressed(path);
-			if (!fetcher.RetrieveFile(logger, m_client, casKey, path.data, writeCompressed))
+			if (!fetcher.RetrieveFile(logger, m_client, casKey, path.data, writeCompressed, nullptr, attributes))
 				return logger.Debug(TC("Failed to download cache output %s for %s"), path.data, info.GetDescription()).ToFalse();
 		}
 
@@ -940,7 +959,7 @@ namespace uba
 			}
 		}
 #endif
-		if (!m_storage.FakeCopy(casKey, path.data, fetcher.sizeOnDisk, fetcher.lastWritten, false))
+		if (!m_storage.FakeCopy(casKey, path.data, fetcher.sizeOnDisk, fetcher.lastWritten, attributes, false))
 			return false;
 		if (!m_session.RegisterNewFile(path.data))
 			return false;
@@ -1103,6 +1122,11 @@ namespace uba
 				return false;
 
 			casKey = AsCompressed(casKey, true);
+			
+			#if UBA_TRACK_IS_EXECUTABLE
+			if (IsExecutable(casKey))
+				casKey = AsExecutable(casKey, false); // Remove exec bit when storing in casdb
+			#endif
 
 			StorageImpl::CasEntry* casEntry;
 			if (m_storage.HasCasFile(casKey, &casEntry))
