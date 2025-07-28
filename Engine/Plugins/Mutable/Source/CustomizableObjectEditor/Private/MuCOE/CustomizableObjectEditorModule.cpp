@@ -660,7 +660,7 @@ void IsCompilationOutOfDate_Async(const TSharedRef<FCompilationOutOfDateContext>
 		const bool bOutOfDate = Context->bVersionDiff || !Context->OutOfDatePackages.IsEmpty() || !Context->AddedPackages.IsEmpty() || !Context->RemovedPackages.IsEmpty();
 		Context->Callback(bOutOfDate, Context->bVersionDiff, Context->OutOfDatePackages, Context->AddedPackages, Context->RemovedPackages);
 	}
-	else
+	else if (GEditor)
 	{
 		GEditor->GetTimerManager()->SetTimerForNextTick([=]()
 		{
@@ -1256,7 +1256,7 @@ bool FCustomizableObjectEditorModule::IsCompiling(const UCustomizableObject& Obj
 
 void FCustomizableObjectEditorModule::OnPreBeginPIE(const bool bIsSimulatingInEditor)
 {
-	if (IsRunningGame() || !UCustomizableObjectSystem::IsActive())
+	if (!UCustomizableObjectSystem::IsActive())
 	{
 		return;
 	}

@@ -663,7 +663,6 @@ void UCustomizableObjectPrivate::LoadCompiledDataFromDisk()
 			AuxMemoryReader << DataTypeHeader;
 
 			if(DataTypeHeader.InternalVersion != GetECustomizableObjectVersionEnumHash()
-				|| (!IsRunningGame() && DataTypeHeader.VersionId != GetVersionId()) 
 				|| (CompiledVersionId.IsValid() && CompiledVersionId != DataTypeHeader.VersionId))
 			{
 				bHasCompiledData = false;
@@ -761,7 +760,6 @@ bool UCustomizableObject::ConditionalAutoCompile()
 		return false;
 	}
 
-	// Get the EditorModule : Will be null if IsRunningGame() is true
 	if (ICustomizableObjectEditorModule* EditorModule = ICustomizableObjectEditorModule::Get())
 	{
 		if (System->IsAutoCompilationSync() && GetPrivate()->Status.Get() == FCustomizableObjectStatusTypes::EState::Loading)
@@ -972,14 +970,9 @@ void UCustomizableObjectPrivate::AddUncompiledCOWarning(const FString& Additiona
 USkeletalMesh* UCustomizableObject::GetComponentMeshReferenceSkeletalMesh(const FName& ComponentName) const
 {
 #if WITH_EDITORONLY_DATA
-	if (!IsRunningGame())
+	if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
 	{
-		if (const ICustomizableObjectEditorModule* Module = ICustomizableObjectEditorModule::Get())
-		{
-			return Module->GetReferenceSkeletalMesh(*this, ComponentName);
-		}
-		
-		return nullptr;
+		return Module->GetReferenceSkeletalMesh(*this, ComponentName);
 	}
 #endif
 
