@@ -582,7 +582,14 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 		uint64 Result;
 		uint64 Availability;
 	};
+
 	static TArray<FQueryResult> TempResults;
+
+	// Fallback for devices without calibrated_timestamps (or with unexpected values from calibration)
+	static bool bBypassTiming = false;
+	static uint64 ReferenceCPUTimestamp = 0;
+	static uint64 ReferenceGPUTimestamp = 0;
+
 	for (TArray<FVulkanQueryPool*>& QueryPoolArray : Payload->QueryPools)
 	{
 		for (FVulkanQueryPool* QueryPool : QueryPoolArray)
@@ -642,12 +649,44 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 							// Convert from GPU timestamp to CPU timestamp (relative to FPlatformTime::Cycles64())
 							checkSlow(Payload->Queue.Timing);
 							const FVulkanTiming* CurrentTiming = Payload->Queue.Timing;
-							checkf(TempResults[QueryIndex].Result >= CurrentTiming->GPUTimestamp,
-								TEXT("Invalid timestamp can't be moved to CPU timestamp (%lld < %lld)"),
-								TempResults[QueryIndex].Result, CurrentTiming->GPUTimestamp);
-							const uint64 GPUDelta = TempResults[QueryIndex].Result - CurrentTiming->GPUTimestamp;
+
+							uint64 CPUCalibrationTimestamp = CurrentTiming->CPUTimestamp;
+							uint64 GPUCalibrationTimestamp = CurrentTiming->GPUTimestamp;
+
+							// NOTE: Adreno GPU calibration values aren't valid, create a fallback
+							if (bBypassTiming || (TempResults[QueryIndex].Result < GPUCalibrationTimestamp) || (GPUCalibrationTimestamp == 0))
+							{
+								if (!bBypassTiming)
+								{
+									static bool bWarnOnce = false;
+									if (!bWarnOnce)
+									{
+										bWarnOnce = true;
+										UE_LOG(LogVulkanRHI, Warning,
+											TEXT("GPU timestamp can't be moved to CPU timeline.  ")
+											TEXT("Calibration data is invalid (Curr=%lld  Cal=%lld)!  ")
+											TEXT("CPU and GPU profiling data will not line up!"),
+											TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+									}
+
+									const uint64 CurrentTimestamp = FPlatformTime::Cycles64();
+									ReferenceCPUTimestamp = ((CPUCalibrationTimestamp != 0) && 
+										(CPUCalibrationTimestamp < CurrentTimestamp)) ?
+										CPUCalibrationTimestamp : CurrentTimestamp;
+									ReferenceGPUTimestamp = TempResults[QueryIndex].Result;
+									bBypassTiming = true;
+								}
+
+								CPUCalibrationTimestamp = ReferenceCPUTimestamp;
+								GPUCalibrationTimestamp = ReferenceGPUTimestamp;
+
+								// :todo: Clamp results within the imperfect calibration timestamps (to prevent negative values below)
+								TempResults[QueryIndex].Result = FMath::Max(TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+							}
+
+							const uint64 GPUDelta = TempResults[QueryIndex].Result - GPUCalibrationTimestamp;
 							const uint64 CPUDelta = (GPUDelta * CurrentTiming->CPUFrequency) / CurrentTiming->GPUFrequency;
-							(*ResultPtr) = CPUDelta + CurrentTiming->CPUTimestamp;
+							(*ResultPtr) = CPUCalibrationTimestamp + CPUDelta;
 						}
 						else
 #endif
@@ -710,6 +749,11 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 	{
 		// Switch the new timing struct into the queue. This redirects timestamp results to separate each frame's work.
 		Payload->Queue.Timing = Payload->Timing.GetValue();
+
+		// Reset the fallback to recalibrated it every frame (it remains innacurate, but at least we limit drift)
+		bBypassTiming = false;
+		ReferenceCPUTimestamp = 0;
+		ReferenceGPUTimestamp = 0;
 	}
 #else
 	if (GRHIGlobals.SupportsTimestampRenderQueries && !FVulkanPlatform::HasCustomFrameTiming())
