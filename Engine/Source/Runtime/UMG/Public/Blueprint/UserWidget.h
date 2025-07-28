@@ -959,9 +959,9 @@ protected:
 	UE_DEPRECATED(5.6, "UUMGSequencePlayer is deprecated")
 	UMG_API void BroadcastAnimationStateChange(const UUMGSequencePlayer& Player, EWidgetAnimationEvent AnimationEvent);
 
-private:
-
 	UMG_API void BroadcastAnimationStateChange(const FWidgetAnimationState& State, EWidgetAnimationEvent AnimationEvent);
+
+private:
 
 	UMG_API void BroadcastAnimationStateChange(const UWidgetAnimation* Animation, FName UserTag, EWidgetAnimationEvent AnimationEvent);
 
@@ -1491,10 +1491,10 @@ public:
 private:
 
 	/** All the sequences currently playing */
-	TArray<TSharedRef<FWidgetAnimationState>> ActiveAnimations;
+	TSparseArray<FWidgetAnimationState> ActiveAnimations;
 
-	/** True when we are ticking our active animations */
-	bool bIsTickingAnimations = false;
+	/** Next serial number for animation handles */
+	uint32 NextSerialNumber = 0;
 
 private:
 
@@ -1635,9 +1635,9 @@ protected:
 
 	UMG_API void RemoveObsoleteBindings(const TArray<FName>& NamedSlots);
 
-	UMG_API TSharedPtr<const FWidgetAnimationState> GetAnimationState(const UWidgetAnimation* InAnimation) const;
-	UMG_API TSharedPtr<FWidgetAnimationState> GetAnimationState(const UWidgetAnimation* InAnimation);
-	UMG_API TSharedPtr<FWidgetAnimationState> GetOrAddAnimationState(UWidgetAnimation* InAnimation);
+	UMG_API const FWidgetAnimationState* GetAnimationState(const UWidgetAnimation* InAnimation) const;
+	UMG_API FWidgetAnimationState* GetAnimationState(const UWidgetAnimation* InAnimation);
+	UMG_API FWidgetAnimationState* GetOrAddAnimationState(UWidgetAnimation* InAnimation);
 
 	UMG_API void ExecuteQueuedAnimationTransitions();
 

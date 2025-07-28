@@ -10,7 +10,6 @@
 #include "EntitySystem/MovieSceneSharedPlaybackState.h"
 #include "Misc/QualifiedFrameTime.h"
 #include "MovieSceneFwd.h"
-#include "Templates/SharedPointer.h"
 #include "UObject/ObjectMacros.h"
 
 class UUserWidget;
@@ -44,7 +43,7 @@ struct FWidgetAnimationStatePlayParams
 /**
  * A class that runs an animation on a widget.
  */
-struct FWidgetAnimationState : public TSharedFromThis<FWidgetAnimationState>
+struct FWidgetAnimationState
 {
 public:
 
@@ -52,7 +51,7 @@ public:
 	FWidgetAnimationState();
 
 	/** Initializes the widget animation state. */
-	void Initialize(UWidgetAnimation* InAnimation, UUserWidget* InUserWidget);
+	void Initialize(UWidgetAnimation* InAnimation, UUserWidget* InUserWidget, int32 InIndex, int32 InSerialNumber);
 
 	/** Gets the user widget this state is animating. */
 	UUserWidget* GetUserWidget() const { return WeakUserWidget.Get(); }
@@ -146,6 +145,9 @@ private:
 	void OnBegunPlay();
 	void OnStopped();
 
+	static void OnBegunPlay(FWidgetAnimationHandle InHandle);
+	static void OnStopped(FWidgetAnimationHandle InHandle);
+
 private:
 
 	/** Animation being played */
@@ -156,6 +158,16 @@ private:
 
 	/** The user widget this sequence is animating */
 	TWeakObjectPtr<UUserWidget> WeakUserWidget;
+
+	/** The index of this state. */
+	int32 StateIndex;
+
+	/** The serial number of this state. */
+	int32 SerialNumber;
+
+	// Access to index and serial number.
+	friend class UUserWidget;
+	friend struct FWidgetAnimationHandle;
 
 private:
 
