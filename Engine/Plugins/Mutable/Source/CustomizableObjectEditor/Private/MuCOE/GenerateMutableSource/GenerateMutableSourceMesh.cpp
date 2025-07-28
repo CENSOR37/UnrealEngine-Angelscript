@@ -2937,7 +2937,7 @@ TSharedPtr<mu::FMesh> BuildMorphedMutableMesh(const UEdGraphPin* BaseSourcePin, 
 			SkeletalMesh = Cast<USkeletalMesh>(GenerationContext.LoadObject(TypedNodeTable->GetSkeletalMeshAt(BaseSourcePin, DataTable, RowName)));
 		}
 	}
-
+	
 	TSharedPtr<mu::FMesh> MorphedSourceMesh;
 
 	if (SkeletalMesh)
@@ -3656,12 +3656,16 @@ TArray<FMorphNodeData> GenerateMeshMorphStackDefinition(const UEdGraphPin* Pin, 
 
 		for (const UEdGraphPin* MorphPin : MorphPins)
 		{
-			if (MorphPin->LinkedTo.Num() && MorphTargetNames.Contains(MorphPin->PinFriendlyName.ToString()))
+			FString MorphPinName = MorphPin->GetName();
+			// The pin name has an extra _Morph suffix at the end when compared to morph target names
+			MorphPinName.RemoveFromEnd(TEXT("_Morph"), ESearchCase::CaseSensitive);
+
+			if (MorphPin->LinkedTo.Num() && MorphTargetNames.Contains(MorphPinName))
 			{
 				// Generate Factor
 				mu::Ptr<mu::NodeScalar> FactorNode = GenerateMorphFactor(Node, *MorphPin, GenerationContext);
 
-				OutMorphData.Add({ Node, MorphPin->PinFriendlyName.ToString(), FactorNode, MeshPin });
+				OutMorphData.Add({ Node, MorphPinName, FactorNode, MeshPin});
 			}
 		}
 	}
