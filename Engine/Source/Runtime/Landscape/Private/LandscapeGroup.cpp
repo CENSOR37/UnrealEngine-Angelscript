@@ -597,22 +597,37 @@ void FLandscapeGroup::TickEdgeFixup(ULandscapeSubsystem* LandscapeSubsystem, boo
 			}
 #endif // WITH_EDITORONLY_DATA
 
-			EEdgeFlags ChangedEdges = EdgeFixup->UpdateEdgeSnapshotFromHeightmapSource(LandscapeGridScale);
-			SnapshotsCaptured++;
-			SnapshotEdgesChanged += FGenericPlatformMath::CountBits((uint64)ChangedEdges);
-
-			GROUP_DEBUG_LOG_DETAIL(TEXT("-- Snap Component %p (%d,%d) -------- UPDATED, Changed edges: %s"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y, *DirectionFlagsToString(ChangedEdges));
-			if (ChangedEdges != EEdgeFlags::None)
+			// check if texture is lockable (this is a temporary hotfix workaround for a crash in 5.6)
+			// in 5.7 this is handled by UpdateEdgeSnapshotFromHeightmapSource()
+			bool bIsLockable = false;
 			{
-				// if any edges were changed -- queue it for texture edge patching
-				HeightmapsNeedingEdgeTexturePatching.Add(EdgeFixup);
-
-				ENeighborFlags AffectedNeighbors = EdgesToAffectedNeighbors(ChangedEdges);
-
-				// and also mark the affected neighbors for potential texture edge patching
-				EdgeFixup->RequestEdgeTexturePatchingForNeighbors(AffectedNeighbors);
+				const int32 MipIndex = 0;
+				if (EdgeFixup->HeightmapTexture && EdgeFixup->HeightmapTexture->Source.LockMipReadOnly(MipIndex))
+				{
+					bIsLockable = true;
+					EdgeFixup->HeightmapTexture->Source.UnlockMip(MipIndex);
+				}
 			}
-			It.RemoveCurrent();
+
+			if (bIsLockable)
+			{
+				EEdgeFlags ChangedEdges = EdgeFixup->UpdateEdgeSnapshotFromHeightmapSource(LandscapeGridScale, false);
+				SnapshotsCaptured++;
+				SnapshotEdgesChanged += FGenericPlatformMath::CountBits((uint64)ChangedEdges);
+
+				GROUP_DEBUG_LOG_DETAIL(TEXT("-- Snap Component %p (%d,%d) -------- UPDATED, Changed edges: %s"), EdgeFixup->ActiveComponent.Get(), EdgeFixup->GroupCoord.X, EdgeFixup->GroupCoord.Y, *DirectionFlagsToString(ChangedEdges));
+				if (ChangedEdges != EEdgeFlags::None)
+				{
+					// if any edges were changed -- queue it for texture edge patching
+					HeightmapsNeedingEdgeTexturePatching.Add(EdgeFixup);
+
+					ENeighborFlags AffectedNeighbors = EdgesToAffectedNeighbors(ChangedEdges);
+
+					// and also mark the affected neighbors for potential texture edge patching
+					EdgeFixup->RequestEdgeTexturePatchingForNeighbors(AffectedNeighbors);
+				}
+				It.RemoveCurrent();
+			}
 		}
 	}
 #endif // WITH_EDITOR
