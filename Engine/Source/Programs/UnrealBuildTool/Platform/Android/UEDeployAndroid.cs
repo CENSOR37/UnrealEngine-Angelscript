@@ -20,13 +20,13 @@ namespace UnrealBuildTool
 		private const string XML_HEADER = "<?xml version=\"1.0\" encoding=\"utf-8\"?>";
 
 		// filename of current BundleTool
-		private const string BUNDLETOOL_JAR = "bundletool-all-0.13.0.jar";
+		private const string BUNDLETOOL_JAR = "bundletool-all-1.18.1.jar";
 
 		// classpath of default android build tools gradle plugin
 		private const string ANDROID_TOOLS_BUILD_GRADLE_VERSION = "com.android.tools.build:gradle:8.5.2";
 
 		// default NDK version if not set
-		private const string DEFAULT_NDK_VERSION = "25.1.8937393";
+		private const string DEFAULT_NDK_VERSION = "27.2.12479018";
 
 		// name of the only vulkan validation layer we're interested in 
 		private const string ANDROID_VULKAN_VALIDATION_LAYER = "libVkLayer_khronos_validation.so";
@@ -387,7 +387,7 @@ namespace UnrealBuildTool
 
 			if (BestVersionString == null)
 			{
-				BestVersionString = "34.0.0";
+				BestVersionString = "35.0.1";
 				Logger.LogWarning("Failed to find %ANDROID_HOME%/build-tools subdirectory. Will attempt to use {BestVersionString}.", BestVersionString);
 			}
 
