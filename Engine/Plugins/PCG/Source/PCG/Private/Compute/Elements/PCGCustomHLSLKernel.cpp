@@ -17,6 +17,7 @@
 #include "Editor/IPCGEditorModule.h"
 #include "Framework/Text/SyntaxTokenizer.h"
 #include "Internationalization/Regex.h"
+#include "Text/HLSLSyntaxTokenizer.h"
 #endif
 
 #include UE_INLINE_GENERATED_CPP_BY_NAME(PCGCustomHLSLKernel)
@@ -711,6 +712,17 @@ void UPCGCustomHLSLKernel::PopulateAttributeKeysFromPinSettings()
 	}
 }
 
+// Do not merge to main. Brings a "runtime" copy of our tokenizer here so we can use it launching standalone from editor, which is
+// an editor environment but does not have the PCGEditor module loaded.
+class FPCGRuntimeHLSLSyntaxTokenizer : public FHlslSyntaxTokenizer
+{
+public:
+	FPCGRuntimeHLSLSyntaxTokenizer(const FPCGSyntaxTokenizerParams& InParams = {})
+	{
+		Keywords.Append(InParams.AdditionalKeywords);
+	}
+};
+
 void UPCGCustomHLSLKernel::ParseShaderSource()
 {
 	CreateParsedSources();
@@ -781,12 +793,10 @@ void UPCGCustomHLSLKernel::ParseShaderSource()
 	AdditionalKeywords.Append(CopyElementKeywords);
 	AdditionalKeywords.Append(InitializeKeywords);
 
-	IPCGEditorModule* PCGEditorModule = IPCGEditorModule::Get();
-	check(PCGEditorModule);
-
 	FPCGSyntaxTokenizerParams TokenizerParams;
 	TokenizerParams.AdditionalKeywords = MoveTemp(AdditionalKeywords);
-	TSharedPtr<ISyntaxTokenizer> Tokenizer = PCGEditorModule->CreateHLSLSyntaxTokenizer(TokenizerParams);
+
+	TSharedPtr<ISyntaxTokenizer> Tokenizer = MakeShared<FPCGRuntimeHLSLSyntaxTokenizer>(TokenizerParams);
 	check(Tokenizer.IsValid());
 
 	auto ParseHelper = [&](FPCGCustomHLSLParsedSource& InOutParsedSource)
