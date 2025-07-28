@@ -4109,8 +4109,12 @@ void FScene::UpdateCachedRenderStates(FPrimitiveSceneProxy* SceneProxy)
 
 void FScene::UpdateCachedRayTracingState(FPrimitiveSceneProxy* SceneProxy)
 {
+	check(IsInRenderingThread());
+
 	if (SceneProxy->GetPrimitiveSceneInfo())
 	{
+		SceneProxy->GetPrimitiveSceneInfo()->RemoveCachedRayTracingPrimitives();
+
 		SceneProxy->GetPrimitiveSceneInfo()->bCachedRaytracingDataDirty = true;
 
 		// Clear the recounted pointer as well since we don't need it anymore
