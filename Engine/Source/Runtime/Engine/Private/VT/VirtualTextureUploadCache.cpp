@@ -41,6 +41,8 @@ static TAutoConsoleVariable<int32> CVarMaxUploadRequests(
 
 uint32 FVTUploadTileAllocator::Allocate(FRHICommandList& RHICmdList, EVTUploadType InUploadType, EPixelFormat InFormat, uint32 InTileSize)
 {
+	UE::TScopeLock Lock(Mutex);
+
 	// Find matching FormatBuffer.
 	const FPixelFormatInfo& FormatInfo = GPixelFormats[InFormat];
 	const uint32 TileWidthInBlocks = FMath::DivideAndRoundUp(InTileSize, (uint32)FormatInfo.BlockSizeX);
@@ -112,6 +114,8 @@ uint32 FVTUploadTileAllocator::Allocate(FRHICommandList& RHICmdList, EVTUploadTy
 
 void FVTUploadTileAllocator::Free(FRHICommandList& RHICmdList, uint32 InHandle)
 {
+	UE::TScopeLock Lock(Mutex);
+
 	FHandle Handle;
 	Handle.PackedValue = InHandle;
 
