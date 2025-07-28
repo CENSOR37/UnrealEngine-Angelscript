@@ -60,11 +60,19 @@ private:
 
 	UMG_API void HandleSlatePostTick(float DeltaSeconds);
 	UMG_API void TickWidgetAnimations(float DeltaSeconds);
+	UMG_API bool TickWidgetAnimations(
+			float DeltaSeconds, 
+			UUserWidget* UserWidget, 
+			FSequenceTickManagerWidgetData& UserWidgetData,
+			bool bIsCurrentlyEvaluating);
 
 private:
 
 	UPROPERTY(transient)
 	TMap<TWeakObjectPtr<UUserWidget>, FSequenceTickManagerWidgetData> WeakUserWidgetData;
+
+	UPROPERTY(transient)
+	TArray<TObjectPtr<UUserWidget>> PendingUserWidgets;
 
 	UPROPERTY(transient)
 	TObjectPtr<UMovieSceneEntitySystemLinker> Linker;

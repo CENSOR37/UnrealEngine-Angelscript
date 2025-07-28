@@ -483,35 +483,33 @@ UWorld* UUserWidget::GetWorld() const
 	return nullptr;
 }
 
-const FWidgetAnimationState* UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation) const
+TSharedPtr<const FWidgetAnimationState> UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation) const
 {
-	const FWidgetAnimationState* FoundState = nullptr;
 	for (auto It = ActiveAnimations.CreateConstIterator(); It; ++It)
 	{
-		if (It->GetAnimation() == InAnimation && It->IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (State->GetAnimation() == InAnimation && State->IsValid())
 		{
-			FoundState = &(*It);
-			break;
+			return State;
 		}
 	};
-	return FoundState;
+	return nullptr;
 }
 
-FWidgetAnimationState* UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation)
+TSharedPtr<FWidgetAnimationState> UUserWidget::GetAnimationState(const UWidgetAnimation* InAnimation)
 {
-	FWidgetAnimationState* FoundState = nullptr;
-	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
+	for (auto It = ActiveAnimations.CreateConstIterator(); It; ++It)
 	{
-		if (It->GetAnimation() == InAnimation && It->IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (State->GetAnimation() == InAnimation && State->IsValid())
 		{
-			FoundState = &(*It);
-			break;
+			return State;
 		}
 	};
-	return FoundState;
+	return nullptr;
 }
 
-FWidgetAnimationState* UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InAnimation)
+TSharedPtr<FWidgetAnimationState> UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InAnimation)
 {
 	if (InAnimation && !bStoppingAllAnimations)
 	{
@@ -524,15 +522,15 @@ FWidgetAnimationState* UUserWidget::GetOrAddAnimationState(UWidgetAnimation* InA
 		// If this widget is currently offscreen it would very well not be being tracked by the tick manager
 		AnimationTickManager->AddWidget(this);
 
-		FWidgetAnimationState* FoundState = GetAnimationState(InAnimation);
+		TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation);
 		if (!FoundState || FoundState->IsPendingDelete())
 		{
 			// Create a new state and initialize it.
-			int32 NewStateIndex = ActiveAnimations.Emplace();
-			FWidgetAnimationState& NewState = ActiveAnimations[NewStateIndex];
-			NewState.Initialize(InAnimation, this, NewStateIndex, NextSerialNumber++);
+			TSharedRef<FWidgetAnimationState> NewState = MakeShared<FWidgetAnimationState>();
+			ActiveAnimations.Add(NewState);
+			NewState->Initialize(InAnimation, this);
 
-			return &NewState;
+			return NewState;
 		}
 		else
 		{
@@ -597,26 +595,30 @@ void UUserWidget::ExecuteQueuedAnimationTransitions()
 
 void UUserWidget::ConditionalTearDownAnimations()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		if (!State.IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (!State->IsValid())
 		{
 			It.RemoveCurrent();
 		}
-		else if (!State.IsStopping())
+		else if (!State->IsStopping())
 		{
-			State.TearDown();
+			State->TearDown();
 		}
 	}
 }
 
 void UUserWidget::TearDownAnimations()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		State.TearDown();
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->TearDown();
 	}
 
 	ActiveAnimations.Reset();
@@ -626,7 +628,8 @@ void UUserWidget::DisableAnimations()
 {
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		It->RemoveEvaluationData();
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->RemoveEvaluationData();
 	}
 }
 
@@ -747,11 +750,11 @@ void UUserWidget::QueueStopAllAnimations()
 		QueuedWidgetAnimationTransition.TransitionMode = EQueuedWidgetAnimationMode::Stop;
 	}
 
-	for (FWidgetAnimationState& AnimationState : ActiveAnimations)
+	for (TSharedRef<FWidgetAnimationState> State : ActiveAnimations)
 	{
-		if (AnimationState.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+		if (State->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 		{
-			QueueStopAnimation(AnimationState.GetAnimation());
+			QueueStopAnimation(State->GetAnimation());
 		}
 	}
 
@@ -770,7 +773,7 @@ float UUserWidget::QueuePauseAnimation(const UWidgetAnimation* InAnimation)
 
 		UpdateCanTick();
 
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return (float)FoundState->GetCurrentTime().AsSeconds();
 		}
@@ -783,7 +786,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimation(UWidgetAnimation* InAnimation,
 {
 	SCOPED_NAMED_EVENT_TEXT("Widget::PlayAnimation", FColor::Emerald);
 
-	if (FWidgetAnimationState* AnimationState = GetOrAddAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> AnimationState = GetOrAddAnimationState(InAnimation))
 	{
 		FWidgetAnimationStatePlayParams PlayParams;
 		PlayParams.StartAtTime = StartAtTime;
@@ -798,7 +801,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimation(UWidgetAnimation* InAnimation,
 
 		UpdateCanTick();
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return FWidgetAnimationHandle();
@@ -808,7 +811,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 {
 	SCOPED_NAMED_EVENT_TEXT("Widget::PlayAnimationTimeRange", FColor::Emerald);
 
-	if (FWidgetAnimationState* AnimationState = GetOrAddAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> AnimationState = GetOrAddAnimationState(InAnimation))
 	{
 		FWidgetAnimationStatePlayParams PlayParams;
 		PlayParams.StartAtTime = StartAtTime;
@@ -824,7 +827,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 
 		UpdateCanTick();
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return FWidgetAnimationHandle();
@@ -832,7 +835,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationTimeRange(UWidgetAnimation* InA
 
 FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAnimation, float PlaybackSpeed, bool bRestoreState)
 {
-	FWidgetAnimationState* AnimationState = GetAnimationState(InAnimation);
+	TSharedPtr<FWidgetAnimationState> AnimationState = GetAnimationState(InAnimation);
 
 	if (AnimationState && AnimationState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 	{
@@ -841,7 +844,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAni
 			AnimationState->Reverse();
 		}
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return PlayAnimation(InAnimation, 0.0f, 1, EUMGSequencePlayMode::Forward, PlaybackSpeed, bRestoreState);
@@ -849,7 +852,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationForward(UWidgetAnimation* InAni
 
 FWidgetAnimationHandle UUserWidget::PlayAnimationReverse(UWidgetAnimation* InAnimation, float PlaybackSpeed, bool bRestoreState)
 {
-	FWidgetAnimationState* AnimationState = GetAnimationState(InAnimation);
+	TSharedPtr<FWidgetAnimationState> AnimationState = GetAnimationState(InAnimation);
 
 	if (AnimationState && AnimationState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 	{
@@ -858,7 +861,7 @@ FWidgetAnimationHandle UUserWidget::PlayAnimationReverse(UWidgetAnimation* InAni
 			AnimationState->Reverse();
 		}
 
-		return FWidgetAnimationHandle(this, AnimationState->StateIndex, AnimationState->SerialNumber);
+		return FWidgetAnimationHandle(AnimationState);
 	}
 
 	return PlayAnimation(InAnimation, 0.0f, 1, EUMGSequencePlayMode::Reverse, PlaybackSpeed, bRestoreState);
@@ -868,7 +871,7 @@ void UUserWidget::StopAnimation(const UWidgetAnimation* InAnimation)
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->Stop();
 
@@ -881,11 +884,11 @@ void UUserWidget::StopAllAnimations()
 {
 	bStoppingAllAnimations = true;
 
-	for (FWidgetAnimationState& AnimationState : ActiveAnimations)
+	for (TSharedRef<FWidgetAnimationState> State : ActiveAnimations)
 	{
-		if (AnimationState.GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
+		if (State->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing)
 		{
-			AnimationState.Stop();
+			State->Stop();
 		}
 	}
 
@@ -899,7 +902,7 @@ float UUserWidget::PauseAnimation(const UWidgetAnimation* InAnimation)
 	if (InAnimation)
 	{
 		// @todo UMG sequencer - Restart animations which have had Play called on them?
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->Pause();
 			return (float)FoundState->GetCurrentTime().AsSeconds();
@@ -913,7 +916,7 @@ float UUserWidget::GetAnimationCurrentTime(const UWidgetAnimation* InAnimation) 
 {
 	if (InAnimation)
 	{
-		if (const FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<const FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return (float)FoundState->GetCurrentTime().AsSeconds();
 		}
@@ -926,7 +929,7 @@ void UUserWidget::SetAnimationCurrentTime(const UWidgetAnimation* InAnimation, f
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			FoundState->SetCurrentTime(InTime);
 		}
@@ -937,7 +940,7 @@ bool UUserWidget::IsAnimationPlaying(const UWidgetAnimation* InAnimation) const
 {
 	if (InAnimation)
 	{
-		if (const FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<const FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return FoundState->GetPlaybackStatus() == EMovieScenePlayerStatus::Playing;
 		}
@@ -953,7 +956,7 @@ bool UUserWidget::IsAnyAnimationPlaying() const
 
 void UUserWidget::SetNumLoopsToPlay(const UWidgetAnimation* InAnimation, int32 InNumLoopsToPlay)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->SetNumLoopsToPlay(InNumLoopsToPlay);
 	}
@@ -961,7 +964,7 @@ void UUserWidget::SetNumLoopsToPlay(const UWidgetAnimation* InAnimation, int32 I
 
 void UUserWidget::SetPlaybackSpeed(const UWidgetAnimation* InAnimation, float PlaybackSpeed)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->SetPlaybackSpeed(PlaybackSpeed);
 	}
@@ -969,7 +972,7 @@ void UUserWidget::SetPlaybackSpeed(const UWidgetAnimation* InAnimation, float Pl
 
 void UUserWidget::ReverseAnimation(const UWidgetAnimation* InAnimation)
 {
-	if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+	if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 	{
 		FoundState->Reverse();
 	}
@@ -995,7 +998,7 @@ bool UUserWidget::IsAnimationPlayingForward(const UWidgetAnimation* InAnimation)
 {
 	if (InAnimation)
 	{
-		if (FWidgetAnimationState* FoundState = GetAnimationState(InAnimation))
+		if (TSharedPtr<FWidgetAnimationState> FoundState = GetAnimationState(InAnimation))
 		{
 			return FoundState->IsPlayingForward();
 		}
@@ -1918,13 +1921,21 @@ void UUserWidget::TickActionsAndAnimation(float InDeltaTime)
 	{
 		return;
 	}
-
-	// Update active movie scenes, none will be removed here, but new
-	// ones can be added during the tick, if a player ends and triggers
-	// starting another animation
-	for (FWidgetAnimationState& State : ActiveAnimations)
+	if (!ensureMsgf(!bIsTickingAnimations, TEXT("Re-entrant animation ticking detected!")))
 	{
-		State.Tick(InDeltaTime);
+		return;
+	}
+
+	TGuardValue TickingGuard(bIsTickingAnimations, true);
+
+	// Update active widget animations. None will be removed here, but new
+	// ones can be added during the tick, if one animation ends and triggers
+	// starting another animation. So iterate with an index to keep going 
+	// when the array size increases.
+	for (int32 Index = 0; Index < ActiveAnimations.Num(); ++Index)
+	{
+		TSharedRef<FWidgetAnimationState> State = ActiveAnimations[Index];
+		State->Tick(InDeltaTime);
 	}
 }
 
@@ -2570,22 +2581,25 @@ void UUserWidget::AddReferencedObjects(UObject* InThis, FReferenceCollector& Col
 
 	for (auto It = TypedThis->ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		It->AddReferencedObjects(Collector);
+		TSharedRef<FWidgetAnimationState> State(*It);
+		State->AddReferencedObjects(Collector);
 	}
 }
 
 void UUserWidget::ClearStoppedAnimationStates()
 {
+	ensureMsgf(!bIsTickingAnimations, TEXT("When active animations are ticked, animations can only be added, not removed"));
+
 	for (auto It = ActiveAnimations.CreateIterator(); It; ++It)
 	{
-		FWidgetAnimationState& State(*It);
-		if (!State.IsValid())
+		TSharedRef<FWidgetAnimationState> State(*It);
+		if (!State->IsValid())
 		{
 			It.RemoveCurrent();
 		}
-		else if ((State.GetPlaybackStatus() == EMovieScenePlayerStatus::Stopped) && !State.IsStopping())
+		else if ((State->GetPlaybackStatus() == EMovieScenePlayerStatus::Stopped) && !State->IsStopping())
 		{
-			State.TearDown();
+			State->TearDown();
 			It.RemoveCurrent();
 		}
 	}
