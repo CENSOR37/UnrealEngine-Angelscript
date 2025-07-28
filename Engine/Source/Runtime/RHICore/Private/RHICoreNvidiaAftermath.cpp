@@ -214,9 +214,13 @@ namespace UE::RHICore::Nvidia::Aftermath
 
 	RHICORE_API void InitializeBeforeDeviceCreation(FResolveMarkerFunc ResolveMarkerFunc)
 	{
-		LoadAftermathDLL();
-
 		GResolveMarkerFunc = MoveTemp(ResolveMarkerFunc);
+		InitializeBeforeDeviceCreation(NV_AFTERMATH_USE_BREADCRUMB_PTRS || GResolveMarkerFunc.IsSet());
+	}
+
+	RHICORE_API void InitializeBeforeDeviceCreation(bool bResolveMarkers)
+	{
+		LoadAftermathDLL();
 
 		if (!DllHandle)
 			return;
@@ -237,8 +241,6 @@ namespace UE::RHICore::Nvidia::Aftermath
 		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvAftermathDumpShaderDebugInfo")) || (CVarAftermath_DumpShaderDebugInfo->GetInt())) ? GFSDK_Aftermath_FeatureFlags_GenerateShaderDebugInfo : 0;
 		Flags |= (FParse::Param(FCommandLine::Get(), TEXT("nvaftermathall"                )) || (CVarAftermath_TrackAll           ->GetInt())) ? AllFlags                                             : 0;
 
-		const bool bResolveMarkers = NV_AFTERMATH_USE_BREADCRUMB_PTRS || GResolveMarkerFunc.IsSet();
-		
 		GFSDK_Aftermath_Result Result = GFSDK_Aftermath_EnableGpuCrashDumps(
 			GFSDK_Aftermath_Version_API,
 #if PLATFORM_WINDOWS
