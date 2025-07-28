@@ -1245,7 +1245,10 @@ void UMaterial::GetUsedTextures(TArray<UTexture*>& OutTextures, EMaterialQuality
 				{
 					for (UTexture* Texture : TextureCollection->Textures)
 					{
-						OutTextures.AddUnique(Texture);
+						if (Texture)
+						{
+							OutTextures.AddUnique(Texture);
+						}
 					}
 				}
 			}
