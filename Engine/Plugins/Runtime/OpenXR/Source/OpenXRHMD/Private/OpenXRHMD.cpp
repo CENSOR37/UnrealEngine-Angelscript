@@ -191,6 +191,25 @@ namespace {
 	#endif
 		return nullptr;
 	}
+
+	/** Hotfix 5.6.1: Helper function to run OpenXR calls which may access VkQueue on the Vulkan submission thread */
+	void RunOnGraphicsQueue(TFunction<void()>&& CodeToRun)
+	{
+#ifdef XR_USE_GRAPHICS_API_VULKAN
+		if (RHIGetInterfaceType() == ERHIInterfaceType::Vulkan)
+		{
+			GetIVulkanDynamicRHI()->RHIRunOnQueue(EVulkanRHIRunOnQueueType::Graphics, [CodeToRun](VkQueue Queue)
+			{
+				FTaskTagScope Scope(ETaskTag::EParallelRhiThread);
+				CodeToRun();
+			}, false);
+		}
+		else
+#endif
+		{
+			CodeToRun();
+		}
+	}
 }
 
 //---------------------------------------------------
@@ -2722,7 +2741,10 @@ bool FOpenXRHMD::AllocateRenderTargetTextures(uint32 SizeX, uint32 SizeY, uint8 
 		if (!bIsAcquireOnAnyThreadSupported)
 		{
 			ExecuteOnRHIThread([Swapchain]() {
-				Swapchain->IncrementSwapChainIndex_RHIThread();
+				RunOnGraphicsQueue([Swapchain]()
+				{
+					Swapchain->IncrementSwapChainIndex_RHIThread();
+				});
 			});
 		}
 		if (FBFoveationImageGenerator && FBFoveationImageGenerator->IsFoveationExtensionEnabled())
@@ -2754,7 +2776,10 @@ bool FOpenXRHMD::AllocateRenderTargetTextures(uint32 SizeX, uint32 SizeY, uint8 
 			if (!bIsAcquireOnAnyThreadSupported)
 			{
 				ExecuteOnRHIThread([EmulationSwapchain]() {
-					EmulationSwapchain->IncrementSwapChainIndex_RHIThread();
+					RunOnGraphicsQueue([EmulationSwapchain]
+					{
+						EmulationSwapchain->IncrementSwapChainIndex_RHIThread();
+					});
 				});
 			}
 		}
@@ -2807,7 +2832,10 @@ void FOpenXRHMD::AllocateDepthTextureInternal(uint32 SizeX, uint32 SizeY, uint32
 		if (!bIsAcquireOnAnyThreadSupported)
 		{
 			ExecuteOnRHIThread([DepthSwapchain]() {
-				DepthSwapchain->IncrementSwapChainIndex_RHIThread();
+				RunOnGraphicsQueue([DepthSwapchain]()
+				{
+					DepthSwapchain->IncrementSwapChainIndex_RHIThread();
+				});
 			});
 		}
 	}
@@ -3379,7 +3407,11 @@ void FOpenXRHMD::OnBeginRendering_RenderThread(FRDGBuilder& GraphBuilder, FScene
 		// For now, leaving swapchain acquisition outside of an RDG pass to make sure the swapchain is acquired early enough.
 		GraphBuilder.RHICmdList.EnqueueLambda([this, FrameState = PipelinedFrameStateRendering, ColorSwapchain, DepthSwapchain, EmulationSwapchain](FRHICommandListImmediate& InRHICmdList)
 		{
-			OnBeginRendering_RHIThread(InRHICmdList.GetContext(), FrameState, ColorSwapchain, DepthSwapchain, EmulationSwapchain);
+			IRHICommandContext* Context = &InRHICmdList.GetContext();
+			RunOnGraphicsQueue([this, FrameState = PipelinedFrameStateRendering, ColorSwapchain, DepthSwapchain, EmulationSwapchain, Context]()
+			{
+				OnBeginRendering_RHIThread(*Context, FrameState, ColorSwapchain, DepthSwapchain, EmulationSwapchain);
+			});
 		});
 	}
 }
@@ -3827,7 +3859,7 @@ void FOpenXRHMD::RequestExitApp()
 
 void FOpenXRHMD::OnBeginRendering_RHIThread(IRHICommandContext& RHICmdContext, const FPipelinedFrameState& InFrameState, FXRSwapChainPtr ColorSwapchain, FXRSwapChainPtr DepthSwapchain, FXRSwapChainPtr EmulationSwapchain)
 {
-	ensure(IsInRenderingThread() || IsInRHIThread());
+	ensure(IsInRenderingThread() || IsInRHIThread() || IsInParallelRHIThread());
 
 	// TODO: Add a hook to resolve discarded frames before we start a new frame.
 	UE_CLOG(bIsRendering, LogHMD, Verbose, TEXT("Discarded previous frame and started rendering a new frame."));
@@ -3938,7 +3970,7 @@ void FOpenXRHMD::OnBeginRendering_RHIThread(IRHICommandContext& RHICmdContext, c
 
 void FOpenXRHMD::OnFinishRendering_RHIThread(IRHICommandContext& RHICmdContext)
 {
-	ensure(IsInRenderingThread() || IsInRHIThread());
+	ensure(IsInRenderingThread() || IsInRHIThread() || IsInParallelRHIThread());
 
 	SCOPED_NAMED_EVENT(EndFrame, FColor::Red);
 
@@ -4179,8 +4211,11 @@ void FOpenXRHMD::CopySwapchainTexture_RenderThread(FRDGBuilder& GraphBuilder, FR
 	{
 		RHICmdList.EnqueueLambda([DstSwapChain](FRHICommandListImmediate& InRHICmdList)
 		{
-			DstSwapChain->IncrementSwapChainIndex_RHIThread();
-			DstSwapChain->WaitCurrentImage_RHIThread(OPENXR_SWAPCHAIN_WAIT_TIMEOUT);
+			RunOnGraphicsQueue([DstSwapChain]()
+			{
+				DstSwapChain->IncrementSwapChainIndex_RHIThread();
+				DstSwapChain->WaitCurrentImage_RHIThread(OPENXR_SWAPCHAIN_WAIT_TIMEOUT);
+			});
 		});
 	});
 
@@ -4202,7 +4237,10 @@ void FOpenXRHMD::CopySwapchainTexture_RenderThread(FRDGBuilder& GraphBuilder, FR
 	{
 		RHICmdList.EnqueueLambda([DstSwapChain, bCapturableRequiresRHIContext](FRHICommandListImmediate& InRHICmdList)
 		{
-			DstSwapChain->ReleaseCurrentImage_RHIThread(bCapturableRequiresRHIContext ? &InRHICmdList.GetContext() : nullptr);
+			RunOnGraphicsQueue([DstSwapChain, bCapturableRequiresRHIContext, &InRHICmdList]()
+			{
+				DstSwapChain->ReleaseCurrentImage_RHIThread(bCapturableRequiresRHIContext ? &InRHICmdList.GetContext() : nullptr);
+			});
 		});
 	});
 }
