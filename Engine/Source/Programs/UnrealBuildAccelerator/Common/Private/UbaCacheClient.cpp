@@ -411,7 +411,10 @@ namespace uba
 				#endif
 			}
 
+			#ifndef __clang_analyzer__ // Must be bug in analyzer
 			UBA_ASSERT(IsCompressed(casKey));
+			#endif
+
 			insres.first->second = bucket.sendCasKeyTable.Add(casKey, pathOffset, requiredCasTableSize);
 		}
 
@@ -808,7 +811,7 @@ namespace uba
 				if (!casKeyOffsets.empty())
 				{
 					Atomic<bool> fetchSuccess = true;
-					m_storage.m_workManager->ParallelFor(u32(casKeyOffsets.size() - 1), casKeyOffsets, [&](const WorkContext&, auto& it)
+					m_storage.m_workManager.ParallelFor(u32(casKeyOffsets.size() - 1), casKeyOffsets, [&](const WorkContext&, auto& it)
 						{
 							u32 casKeyOffset = *it;
 							if (!FetchCasTable(tws, bucket, cacheStats, casKeyOffset))
@@ -849,6 +852,9 @@ namespace uba
 
 		FileFetcher fetcher { m_storage.m_bufferSlots, storageStats };
 		fetcher.m_errorOnFail = false;
+
+		// TODO: This probably is not needed but is correct. Since there could be deferred entries of the file we are downloading and writing to
+		//m_storage.ReportFileWrite(path.data, 
 
 		u32 attributes = DefaultAttributes();
 

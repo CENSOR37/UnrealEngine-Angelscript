@@ -43,9 +43,28 @@
 #define UBA_LOG_SOCKET_ERRORS UBA_DEBUG
 #define UBA_EMULATE_BAD_INTERNET 0
 
+#define UBA_USE_OVERLAPPED_SEND PLATFORM_WINDOWS
+#define UBA_USE_OVERLAPPED_SEND_WITH_LOCK 0
+#define UBA_USE_IOCP PLATFORM_WINDOWS
+
 namespace uba
 {
 	constexpr u32 MaxHeaderSize = 33;
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	bool ShutdownSocket(Logger& logger, SOCKET s, const tchar* hint);
+	bool CloseSocket(Logger& logger, SOCKET s, const tchar* hint);
+	bool SetKeepAlive(Logger& logger, SOCKET socket);
+	bool SetBlocking(Logger& logger, SOCKET socket, bool blocking);
+	bool SetTimeout(Logger& logger, SOCKET socket, u32 timeoutMs);
+	bool SetLinger(Logger& logger, SOCKET socket, u32 lingerSeconds);
+	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize);
+	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize);
+	bool DisableNagle(Logger& logger, SOCKET socket);
+	bool LogTcpInfo(Logger& logger, SOCKET socket);
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct NetworkBackendTcp::ListenEntry
 	{
@@ -54,8 +73,11 @@ namespace uba
 		ListenConnectedFunc connectedFunc;
 		Event listening;
 		Atomic<SOCKET> socket = INVALID_SOCKET;
+		sockaddr_in addr;
 		Thread thread;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct NetworkBackendTcp::Connection
 	{
@@ -83,6 +105,10 @@ namespace uba
 		void* disconnectContext = nullptr;
 		DisconnectCallback* disconnectCallback = nullptr;
 
+		#if !UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+		Futex timeoutLock;
+		#endif
+
 		Futex sendLock;
 		CriticalSection shutdownLock;
 
@@ -90,17 +116,22 @@ namespace uba
 
 		bool allowLess = false;
 
+		// Temporary state for iocp
+		#if UBA_USE_IOCP
+		OVERLAPPED overlapped;
+		WSABUF wsaBuf = {};
+		u8 header[MaxHeaderSize];
+		u8* bodyData = nullptr;
+		u32 bodySize = 0;
+		void* bodyContext = nullptr;
+		bool receivingHeader = true;
+		#endif
+
 		Connection(const Connection&) = delete;
 		void operator=(const Connection&) = delete;
 	};
 
-	bool SetKeepAlive(Logger& logger, SOCKET socket);
-	bool SetBlocking(Logger& logger, SOCKET socket, bool blocking);
-	bool SetTimeout(Logger& logger, SOCKET socket, u32 timeoutMs);
-	bool SetLinger(Logger& logger, SOCKET socket, u32 lingerSeconds);
-	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize);
-	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize);
-	bool DisableNagle(Logger& logger, SOCKET socket);
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	struct NetworkBackendTcp::RecvCache
 	{
@@ -108,14 +139,46 @@ namespace uba
 		u32 byteCount = 0;
 	};
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	void NetworkBackendTcpCreateInfo::Apply(const Config& config, const tchar* tableName)
+	{
+		const ConfigTable* tablePtr = config.GetTable(tableName);
+		if (!tablePtr)
+			return;
+		const ConfigTable& table = *tablePtr;
+		table.GetValueAsBool(disableNagle, TC("DisableNagle"));
+		table.GetValueAsU32(statusUpdateSeconds, TC("StatusUpdateSeconds"));
+
+		#if PLATFORM_WINDOWS
+		table.GetValueAsBool(useOverlappedSend, TC("UseOverlappedSend"));
+		table.GetValueAsU32(iocpWorkerCount, TC("IocpWorkerCount"));
+		#endif
+	}
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	bool NetworkBackendTcp::EnsureInitialized(Logger& logger)
 	{
 		#if PLATFORM_WINDOWS
 		WSADATA wsaData;
 		if (!m_wsaInitDone)
+		{
 			if (int res = WSAStartup(MAKEWORD(2, 2), &wsaData))
 				return logger.Error(TC("WSAStartup failed (%d)"), res);
-		m_wsaInitDone = true;
+
+			#if UBA_USE_IOCP
+			if (m_iocpWorkerCount)
+			{
+				m_iocpHandle = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
+
+				for (u32 i=0; i!=m_iocpWorkerCount; ++i)
+					m_iocpThreads.emplace_back().Start([this]() { ThreadIocp(); return 0; }, TC("UbaIocp"));
+			}
+			#endif
+
+			m_wsaInitDone = true;
+		}
 		#else
 		static bool initOnce = []()
 			{
@@ -125,44 +188,25 @@ namespace uba
 			}();
 
 		#endif
+
 		return true;
-	}
-
-	bool ShutdownSocket(Logger& logger, SOCKET s, const tchar* hint)
-	{
-		if (s == INVALID_SOCKET)
-			return true;
-		if (shutdown(s, SD_BOTH) != SOCKET_ERROR)
-			return true;
-		if (WSAGetLastError() == WSAENOTCONN)
-			return true;
-		logger.Info(TC("Failed to shutdown socket %llu in %s (%s)"), u64(s), hint, LastErrorToText(WSAGetLastError()).data);
-		return false;
-	}
-
-	bool CloseSocket(Logger& logger, SOCKET s, const tchar* hint)
-	{
-		if (s == INVALID_SOCKET)
-			return true;
-		if (closesocket(s) != SOCKET_ERROR)
-			return true;
-		logger.Info(TC("Failed to close socket %llu in %s (%s)"), u64(s), hint, LastErrorToText(WSAGetLastError()).data);
-		return false;
-	}
-
-	void NetworkBackendTcpCreateInfo::Apply(Config& config, const tchar* tableName)
-	{
-		const ConfigTable* tablePtr = config.GetTable(tableName);
-		if (!tablePtr)
-			return;
-		const ConfigTable& table = *tablePtr;
-		table.GetValueAsBool(disableNagle, TC("DisableNagle"));
 	}
 
 	NetworkBackendTcp::NetworkBackendTcp(const NetworkBackendTcpCreateInfo& info, const tchar* prefix)
 		: m_logger(info.logWriter, prefix)
 	{
 		m_disableNagle = info.disableNagle;
+
+		#if PLATFORM_WINDOWS
+		m_useOverlappedSend = info.useOverlappedSend;
+		m_iocpWorkerCount = u16(info.iocpWorkerCount);
+		#endif
+
+		if (info.statusUpdateSeconds)
+		{
+			m_tcpStatusLoop.Create(true);
+			m_tcpStatusThread.Start([this, sus = info.statusUpdateSeconds]() { ThreadStatus(sus); return 0; }, TC("UbaTcpStat"));
+		}
 	}
 
 	NetworkBackendTcp::~NetworkBackendTcp()
@@ -184,6 +228,20 @@ namespace uba
 		}
 		m_connections.clear();
 
+		#if UBA_USE_IOCP
+		if (m_iocpHandle)
+		{
+			for (u64 i=0; i!=m_iocpThreads.size(); ++i)
+				PostQueuedCompletionStatus(m_iocpHandle, 0, 1, NULL);
+			for (Thread& t : m_iocpThreads)
+				t.Wait();
+			CloseHandle(m_iocpHandle);
+		}
+		#endif
+
+		m_tcpStatusLoop.Set();
+		m_tcpStatusThread.Wait();
+
 		#if PLATFORM_WINDOWS
 		if (m_wsaInitDone)
 			WSACleanup();
@@ -204,11 +262,7 @@ namespace uba
 		auto& conn = *(Connection*)connection;
 		sendContext.isUsed = true;
 
-		SCOPED_FUTEX(conn.sendLock, lock);
-		if (conn.socket == INVALID_SOCKET)
-			return false;
 		bool res = SendSocket(conn, logger, data, dataSize, sendHint);
-		lock.Leave();
 
 		sendContext.isFinished = true;
 
@@ -240,6 +294,11 @@ namespace uba
 		conn.bodyCallback = b;
 		conn.recvHint = recvHint;
 		conn.ready.Set();
+
+		#if UBA_USE_IOCP
+		if (m_iocpHandle && !conn.wsaBuf.buf)
+			PostIocpRead(conn, conn.header, headerSize);
+		#endif
 	}
 
 	void NetworkBackendTcp::SetRecvTimeout(void* connection, u32 timeoutMs, void* context, RecvTimeoutCallback* callback)
@@ -335,7 +394,14 @@ namespace uba
 	{
 		SCOPED_FUTEX(m_listenEntriesLock, lock);
 		for (auto& e : m_listenEntries)
+		{
 			e.socket = INVALID_SOCKET;
+			SOCKET tempSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP); // Create a temporary socket just to connect to listen socket to wakeup WSAPoll
+			if (tempSocket == INVALID_SOCKET)
+				continue;
+			::connect(tempSocket, (sockaddr*)&e.addr, sizeof(e.addr));
+			::closesocket(tempSocket);
+		}
 		for (auto& e : m_listenEntries)
 			e.thread.Wait();
 		m_listenEntries.clear();
@@ -365,7 +431,7 @@ namespace uba
 		auto addrGuard = MakeGuard([result]() { FreeAddrInfoW(result); });
 
 		// Create a socket for listening to connections
-		SOCKET listenSocket = socket(result->ai_family, result->ai_socktype, result->ai_protocol);
+		SOCKET listenSocket = ::socket(result->ai_family, result->ai_socktype, result->ai_protocol);
 		if (listenSocket == INVALID_SOCKET)
 			return logger.Error(TC("socket failed (%s)"), LastErrorToText(WSAGetLastError()).data);
 
@@ -387,6 +453,10 @@ namespace uba
 			return false;
 		}
 
+		entry.addr = *(sockaddr_in*)result->ai_addr;
+		if (entry.addr.sin_addr.s_addr == 0) // if 0.0.0.0 then we store 127.0.0.1
+			entry.addr.sin_addr.s_addr = htonl(127 << 24 | 1);
+
 		addrGuard.Execute();
 
 		res = listen(listenSocket, SOMAXCONN);
@@ -401,14 +471,17 @@ namespace uba
 
 		listenEv.Execute();
 
-		while (entry.socket != INVALID_SOCKET)
+		while (true)
 		{
 			WSAPOLLFD p;
 			p.fd = listenSocket;
 			p.revents = 0;
 			p.events = POLLIN;
-			int timeoutMs = 2000;
+			int timeoutMs = 5000;
 			int pollRes = WSAPoll(&p, 1, timeoutMs);
+
+			if (entry.socket == INVALID_SOCKET)
+				break;
 
 			if (pollRes == SOCKET_ERROR)
 			{
@@ -458,7 +531,13 @@ namespace uba
 			SCOPED_FUTEX(m_connectionsLock, lock);
 			auto it = m_connections.emplace(m_connections.end(), logger, clientSocket);
 			auto& conn = *it;
-			conn.recvThread.Start([this, connPtr = &conn] { ThreadRecv(*connPtr); return 0; }, TC("UbaTcpRecv"));
+			#if UBA_USE_IOCP
+			if (m_iocpHandle)
+				CreateIoCompletionPort((HANDLE)clientSocket, m_iocpHandle, (ULONG_PTR)&conn, 0);
+			else
+			#endif
+				conn.recvThread.Start([this, connPtr = &conn] { ThreadRecv(*connPtr); return 0; }, TC("UbaTcpRecv"));
+
 			lock.Leave();
 
 			if (!entry.connectedFunc(&conn, remoteSockAddr))
@@ -716,7 +795,13 @@ namespace uba
 		SCOPED_FUTEX(m_connectionsLock, lock);
 		auto it = m_connections.emplace(m_connections.end(), logger, socketFd);
 		auto& conn = *it;
-		conn.recvThread.Start([this, connPtr = &conn] { ThreadRecv(*connPtr); return 0; }, TC("UbaTcpRecv"));
+		#if UBA_USE_IOCP
+		if (m_iocpHandle)
+			CreateIoCompletionPort((HANDLE)socketFd, m_iocpHandle, (ULONG_PTR)&conn, 0);
+		else
+		#endif
+			conn.recvThread.Start([this, connPtr = &conn] { ThreadRecv(*connPtr); return 0; }, TC("UbaTcpRecv"));
+
 		lock.Leave();
 
 		if (!connectedFunc(&conn, remoteSocketAddr, timedOut))
@@ -746,6 +831,7 @@ namespace uba
 			Connection& c = *it;
 			if (&c != connection)
 				continue;
+			c.ready.Set();
 			it = m_connections.erase(it);
 			break;
 		}
@@ -757,114 +843,18 @@ namespace uba
 		outRecv = m_totalRecv;
 	}
 
-	void NetworkBackendTcp::Validate(Logger& logger)
+	void NetworkBackendTcp::Validate(Logger& logger, const Vector<void*>& connections, bool full)
 	{
 		logger.Info(TC("  NetworkBackendTcp"));
-		logger.Info(TC("     NoInfo"));
-	}
 
-	bool SetBlocking(Logger& logger, SOCKET socket, bool blocking)
-	{
-#if PLATFORM_WINDOWS
-		u_long value = blocking ? 0 : 1;
-		if (ioctlsocket(socket, FIONBIO, &value) == SOCKET_ERROR)
-			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#else
-		int flags = fcntl(socket, F_GETFL, 0);
-		if (flags == -1) return false;
-		flags = blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
-		if (fcntl(socket, F_SETFL, flags) != 0)
-			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#endif
-		return true;
-	}
+		PrintTcpStatistics(logger, 0, nullptr);
 
-	bool DisableNagle(Logger& logger, SOCKET socket)
-	{
-#if !PLATFORM_MAC
-		u32 value = 1;
-		if (setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&value, sizeof(value)) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#endif
-		return true;
-	}
-
-	bool SetTimeout(Logger& logger, SOCKET socket, u32 timeoutMs)
-	{
-		#if PLATFORM_WINDOWS
-		DWORD timeout = timeoutMs;
-		#else
-		struct timeval timeout;
-		timeout.tv_sec = timeoutMs / 1000;
-		timeout.tv_usec = (timeoutMs % 1000)*1000;
-		#endif
-
-		if (setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof timeout) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt SO_SNDTIMEO error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		if (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt SO_RCVTIMEO error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		return true;
-	}
-
-	bool SetLinger(Logger& logger, SOCKET socket, u32 lingerSeconds)
-	{
-#if PLATFORM_MAC // Mac does not seem to automatically close the socket if the process crashes
-		struct linger so_linger;
-		so_linger.l_onoff = 1;
-		so_linger.l_linger = u16(lingerSeconds);
-
-		if (setsockopt(socket, SOL_SOCKET, SO_LINGER, (const char*)&so_linger, sizeof(so_linger)) < 0)
-			return logger.Error(TC("setsockopt SO_LINGER error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#endif
-		return true;
-	}
-
-	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize)
-	{
-		if (setsockopt(socket, SOL_SOCKET, SO_RCVBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		return true;
-	}
-
-	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize)
-	{
-		if (setsockopt(socket, SOL_SOCKET, SO_SNDBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		return true;
-	}
-
-	bool SetKeepAlive(Logger& logger, SOCKET socket) // This will make sure that WSAPoll exits when the network cable is pulled
-	{
-		
-		int keepAliveTime = KeepAliveIdleSeconds; // Time of idle before it starts sending keep alive
-		int keepAliveTimeInterval = KeepAliveIntervalSeconds; // Time between each check (10 failures mean disconnect)
-
-
-		u32 value = 1;
-		if (setsockopt(socket, SOL_SOCKET, SO_KEEPALIVE, (const char*)&value, sizeof(value)) == SOCKET_ERROR)
-			return logger.Error(TC("setsockopt SO_KEEPALIVE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-
-#if PLATFORM_WINDOWS	
-		struct tcp_keepalive kaSettings;
-		DWORD bytesReturned;
-		kaSettings.onoff = 1;
-		kaSettings.keepalivetime = keepAliveTime * 1000;
-		kaSettings.keepaliveinterval = keepAliveTimeInterval * 1000; 
-		if (WSAIoctl(socket, SIO_KEEPALIVE_VALS, &kaSettings, sizeof(kaSettings), NULL, 0, &bytesReturned, NULL, NULL) == SOCKET_ERROR)
-			return logger.Error(TC("WSAIoctl SIO_KEEPALIVE_VALS (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#elif PLATFORM_LINUX
-		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPIDLE, &keepAliveTime, sizeof(int)) < 0)
-			return logger.Error(TC("setsockopt TCP_KEEPIDLE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPINTVL, &keepAliveTimeInterval, sizeof(int)) < 0)
-			return logger.Error(TC("setsockopt TCP_KEEPINTVL (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-		int keepAliveProbes = KeepAliveProbeCount; // Number of tests before timing out
-		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPCNT, &keepAliveProbes, sizeof(int)) < 0)
-			return logger.Error(TC("setsockopt TCP_KEEPCNT (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#else // PLATFORM_MAC
-		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPALIVE, &keepAliveTime, sizeof(int)) < 0)
-			return logger.Error(TC("setsockopt TCP_KEEPALIVE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
-#endif
-		return true;
+		SCOPED_FUTEX(m_connectionsLock, lock);
+		for (auto ptr : connections)
+		{
+			auto& c = *(Connection*)ptr;
+			LogTcpInfo(logger, c.socket);
+		}
 	}
 
 	bool NetworkBackendTcp::SendSocket(Connection& connection, Logger& logger, const void* b, u64 bufferLen, const tchar* hint)
@@ -877,7 +867,112 @@ namespace uba
 		}
 		#endif
 
+
+#if UBA_USE_OVERLAPPED_SEND
+		if (m_useOverlappedSend)
+		{
+			Event ev(true);
+
+			// Right now we are experimenting with if we can ignore taking a lock around the entire thing and only the WSASend.
+			// Documentation is slightly unclear and network forums claim the order of data is correct even though multiple
+			// threads call WSASend and then wait on event.
+			#if UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+			SCOPED_FUTEX(connection.sendLock, lock);
+			#endif
+
+			char* buffer = (char*)b;
+			u64 left = bufferLen;
+			while (left)
+			{
+				OVERLAPPED overlapped {};
+				overlapped.hEvent = ev.GetHandle();
+				WSABUF buf { u32(left), buffer };
+
+				#if !UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+				SCOPED_FUTEX(connection.sendLock, lock);
+				#endif
+
+				SOCKET socket = connection.socket;
+				if (socket == INVALID_SOCKET)
+					return false;
+				int res = WSASend(socket, &buf, 1, NULL, 0, &overlapped, NULL);
+
+				#if !UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+				lock.Leave();
+				#endif
+
+				if (res == SOCKET_ERROR)
+				{
+					u32 lastError = WSAGetLastError();
+					if (lastError != WSA_IO_PENDING)
+					{
+						#if UBA_LOG_SOCKET_ERRORS
+						logger.Info(TC("WSASend - error for socket %i: %s (%s)"), socket, LastErrorToText(lastError).data, hint);
+						#endif
+						return false;
+					}
+				}
+
+				if (!ev.IsSet(38*1000))
+				{
+					#if !UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+					SCOPED_FUTEX(connection.timeoutLock, timeoutLock);
+					#endif
+
+					if (ev.IsSet(2*1000))
+						break;
+					logger.Info(TC("SendSocket - WSASend returned timeout after 40 seconds for socket %i (%s)"), socket, hint);
+					u64 startTime = GetTime();
+					while (true)
+					{
+						PrintTcpStatistics(logger, 0, nullptr);
+						LogTcpInfo(logger, socket);
+
+						if (ev.IsSet(4*1000))
+							break;
+
+						u64 sinceStartSeconds = TimeToMs(GetTime() - startTime)/1000;
+						if (sinceStartSeconds >= DefaultNetworkSendTimeoutSeconds)
+						{
+							logger.Info(TC("SendSocket - WSASend returned timeout after 10 minutes for socket %i (%s)"), socket, hint);
+							return false;
+						}
+					}
+				}
+
+				DWORD bytesSent;
+				DWORD flags;
+				if (!WSAGetOverlappedResult(socket, &overlapped, &bytesSent, FALSE, &flags))
+				{
+					#if UBA_LOG_SOCKET_ERRORS
+					logger.Info(TC("WSAGetOverlappedResult - error for socket %i: %s (%s)"), socket, LastErrorToText().data, hint);
+					#endif
+					return false;
+				}
+
+				buffer += bytesSent;
+				left -= bytesSent;
+				if (left)
+				{
+					#if !UBA_USE_OVERLAPPED_SEND_WITH_LOCK
+					//#if UBA_LOG_SOCKET_ERRORS
+					logger.Warning(TC("SendSocket - WSASend did not send all data in one call for socket %i. Note that this might be allowed behavior. Hard to read out of documentation. (%s)"), socket, hint);
+					//#endif
+					return false;
+					#else
+					ev.Reset();
+					#endif
+				}
+			}
+			return true;
+		}
+#endif
+
+		SCOPED_FUTEX(connection.sendLock, lock);
 		SOCKET socket = connection.socket;
+		if (socket == INVALID_SOCKET)
+			return false;
+
 		char* buffer = (char*)b;
 		u64 left = bufferLen;
 		while (left)
@@ -1061,6 +1156,227 @@ namespace uba
 		}
 		return true;
 	}
+	
+	#if UBA_USE_IOCP
+	void NetworkBackendTcp::ThreadIocp()
+	{
+		ElevateCurrentThreadPriority();
+
+		while (true)
+		{
+			DWORD bytesTransferred = 0;
+			ULONG_PTR completionKey = 0;
+			OVERLAPPED* overlapped = nullptr;
+			BOOL result = GetQueuedCompletionStatus(m_iocpHandle, &bytesTransferred, &completionKey, (OVERLAPPED**)&overlapped, INFINITE);
+
+			if (!result && !overlapped)
+			{
+				m_logger.Info(TC("GetQueuedCompletionStatus error (%s)"), LastErrorToText(WSAGetLastError()).data);
+				break;
+			}
+			if (completionKey == 1)
+				break;
+
+			auto& connection = *(Connection*)completionKey;
+			auto& logger = connection.logger;
+
+			if (bytesTransferred == 0 || !result)
+			{
+				SCOPED_CRITICAL_SECTION(connection.shutdownLock, lock2);
+				SOCKET s = connection.socket;
+				CancelIoEx((HANDLE)s, overlapped);
+
+				{
+					SCOPED_FUTEX(connection.sendLock, lock);
+					connection.socket = INVALID_SOCKET;
+				}
+
+				// We need to marshal shutdown and callback handling out of iocp thread since callback can call things that requires iocp to loop
+				connection.recvThread.Start([this, s, connPtr = &connection]
+					{
+						Connection& connection = *connPtr;
+						auto& logger = connection.logger;
+
+						SCOPED_CRITICAL_SECTION(connection.shutdownLock, lock2);
+						if (auto cb = connection.disconnectCallback)
+						{
+							auto context = connection.disconnectContext;
+							connection.disconnectCallback = nullptr;
+							connection.disconnectContext = nullptr;
+							cb(context, connection.uid, &connection);
+						}
+
+						if (s != INVALID_SOCKET)
+						{
+							ShutdownSocket(logger, s, TC("ThreadRecv"));
+							CloseSocket(logger, s, TC("ThreadRecv"));
+						}
+						return 0;
+
+					}, TC("UbaTcpSdwn"));
+				continue;
+			}
+
+			bool isSend = overlapped != &connection.overlapped;
+			if (isSend)
+				continue;
+
+			UBA_ASSERT(bytesTransferred <= connection.wsaBuf.len);
+			connection.wsaBuf.len -= bytesTransferred;
+			if (connection.wsaBuf.len)
+			{
+				u8* newPos = (u8*)connection.wsaBuf.buf + bytesTransferred;
+				PostIocpRead(connection, newPos, connection.wsaBuf.len);
+				continue;
+			}
+
+			if (connection.receivingHeader)
+			{
+				m_totalRecv += connection.headerSize;
+
+				auto hc = connection.headerCallback;
+				if (!hc)
+				{
+					logger.Error(TC("Tcp connection header callback not set"));
+					continue;
+				}
+
+				u8*& bodyData = connection.bodyData;
+				u32& bodySize = connection.bodySize;
+				bodyData = nullptr;
+				bodySize = 0;
+				if (!hc(connection.recvContext, connection.uid, connection.header, connection.bodyContext, bodyData, bodySize))
+					continue;
+
+				if (connection.socket == INVALID_SOCKET)
+					continue;
+
+				if (!bodySize)
+				{
+					PostIocpRead(connection, connection.header, connection.headerSize);
+					continue;
+				}
+
+				connection.receivingHeader = false;
+				PostIocpRead(connection, bodyData, bodySize);
+			}
+			else
+			{
+				auto bc = connection.bodyCallback;
+				if (!bc)
+				{
+					logger.Error(TC("Tcp connection body callback not set"));
+					continue;
+				}
+
+				bool success = true;
+				if (!bc(connection.recvContext, !success, connection.header, connection.bodyContext, connection.bodyData, connection.bodySize))
+					continue;
+				if (!success)
+					continue;
+
+				m_totalRecv += connection.bodySize;
+
+				if (connection.socket == INVALID_SOCKET)
+					continue;
+
+				connection.receivingHeader = true;
+				PostIocpRead(connection, connection.header, connection.headerSize);
+			}
+		}
+	}
+
+	bool NetworkBackendTcp::PostIocpRead(Connection& connection, u8* data, u32 dataSize)
+	{
+		UBA_ASSERT(data);
+		UBA_ASSERT(dataSize < 1*1024*1024); // Sanity
+		ZeroMemory(&connection.overlapped, sizeof(OVERLAPPED));
+		connection.wsaBuf.buf = (char*)data;
+		connection.wsaBuf.len = dataSize;
+
+		SOCKET socket = connection.socket;
+
+		DWORD flags = 0;
+		int ret = WSARecv(socket, &connection.wsaBuf, 1, NULL, &flags, &connection.overlapped, NULL);
+		if (ret == SOCKET_ERROR && WSAGetLastError() != WSA_IO_PENDING)
+		{
+			connection.logger.Info(TC("WSARecv failed for socket %i trying to receive %u bytes (%s)"), socket, dataSize, LastErrorToText(WSAGetLastError()).data);
+			PostQueuedCompletionStatus(m_iocpHandle, 0, (ULONG_PTR)&connection, &connection.overlapped );
+			return false;
+		}
+		return true;
+	}
+	#endif
+
+	void NetworkBackendTcp::ThreadStatus(u32 statusUpdateSeconds)
+	{
+		u32 statusUpdateMs = statusUpdateSeconds*1000;
+
+		#if PLATFORM_WINDOWS
+		MIB_TCPSTATS_LH prevStats{};
+		#endif
+
+		while (!m_tcpStatusLoop.IsSet(statusUpdateMs))
+		{
+			#if PLATFORM_WINDOWS
+			PrintTcpStatistics(m_logger, statusUpdateSeconds, &prevStats);
+			#endif
+
+			#if 0
+			SCOPED_FUTEX(m_connectionsLock, lock);
+			for (auto& conn : m_connections)
+			{
+				SCOPED_CRITICAL_SECTION(conn.shutdownLock, lock2);
+				if (conn.socket == INVALID_SOCKET)
+					continue;
+				SCOPED_FUTEX(conn.sendLock, sendLock);
+				SOCKET s = conn.socket;
+				if (s == INVALID_SOCKET)
+					continue;
+				LogTcpInfo(m_logger, s);
+			}
+			#endif
+		}
+	}
+
+	void NetworkBackendTcp::PrintTcpStatistics(Logger& logger, u32 statusUpdateSeconds, void* prevStatsPtr)
+	{
+		#if PLATFORM_WINDOWS
+		auto prevStats = (MIB_TCPSTATS_LH*)prevStatsPtr;
+		MIB_TCPSTATS_LH stats{};
+		if (GetTcpStatisticsEx(&stats, AF_INET) != NO_ERROR)
+		{
+			logger.Info(TC("GetTcpStatisticsEx failed"));
+			return;
+		}
+
+		INT64 recv       = stats.dwInSegs;
+		INT64 sent       = stats.dwOutSegs;
+		INT64 retrans    = stats.dwRetransSegs;
+		INT64 inerrs     = stats.dwInErrs;
+		INT64 outrsts    = stats.dwOutRsts;
+
+		StringBuffer<128> temp;
+
+		if (prevStats && prevStats->dwRtoAlgorithm != 0)
+		{
+			recv       -= prevStats->dwInSegs;
+			sent       -= prevStats->dwOutSegs;
+			retrans    -= prevStats->dwRetransSegs;
+			inerrs     -= prevStats->dwInErrs;
+			outrsts    -= prevStats->dwOutRsts;
+
+			temp.Appendf(TC("%us delta"), statusUpdateSeconds);
+			*prevStats = stats;
+		}
+
+		double rrate = sent ? (100.0 * double(retrans) / double(sent)) : 0;
+		logger.Info(TC("%s  recv=%lld  sent=%lld  retrans=%lld  (%.2f%%)  inErr=%lld  RST=%lld"), temp.data, recv, sent, retrans, rrate, inerrs, outrsts);
+		#endif
+	}
+
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	void TraverseNetworkAddresses(Logger& logger, const Function<bool(const StringBufferBase& addr)>& func)
 	{
@@ -1149,6 +1465,8 @@ namespace uba
 				return true;
 		return true;
 	}
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	HttpConnection::HttpConnection()
 	{
@@ -1305,4 +1623,285 @@ namespace uba
 	{
 		m_connectTimeOutMs = timeOutMs;
 	}
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
+	bool ShutdownSocket(Logger& logger, SOCKET s, const tchar* hint)
+	{
+		if (s == INVALID_SOCKET)
+			return true;
+		if (shutdown(s, SD_BOTH) != SOCKET_ERROR)
+			return true;
+		if (WSAGetLastError() == WSAENOTCONN)
+			return true;
+		logger.Info(TC("Failed to shutdown socket %llu in %s (%s)"), u64(s), hint, LastErrorToText(WSAGetLastError()).data);
+		return false;
+	}
+
+	bool CloseSocket(Logger& logger, SOCKET s, const tchar* hint)
+	{
+		if (s == INVALID_SOCKET)
+			return true;
+		if (closesocket(s) != SOCKET_ERROR)
+			return true;
+		logger.Info(TC("Failed to close socket %llu in %s (%s)"), u64(s), hint, LastErrorToText(WSAGetLastError()).data);
+		return false;
+	}
+
+	bool SetBlocking(Logger& logger, SOCKET socket, bool blocking)
+	{
+#if PLATFORM_WINDOWS
+		u_long value = blocking ? 0 : 1;
+		if (ioctlsocket(socket, FIONBIO, &value) == SOCKET_ERROR)
+			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#else
+		int flags = fcntl(socket, F_GETFL, 0);
+		if (flags == -1) return false;
+		flags = blocking ? (flags & ~O_NONBLOCK) : (flags | O_NONBLOCK);
+		if (fcntl(socket, F_SETFL, flags) != 0)
+			return logger.Error(TC("Setting non blocking socket failed (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#endif
+		return true;
+	}
+
+	bool DisableNagle(Logger& logger, SOCKET socket)
+	{
+#if !PLATFORM_MAC
+		u32 value = 1;
+		if (setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, (const char*)&value, sizeof(value)) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#endif
+		return true;
+	}
+
+	bool SetTimeout(Logger& logger, SOCKET socket, u32 timeoutMs)
+	{
+		#if PLATFORM_WINDOWS
+		DWORD timeout = timeoutMs;
+		#else
+		struct timeval timeout;
+		timeout.tv_sec = timeoutMs / 1000;
+		timeout.tv_usec = (timeoutMs % 1000)*1000;
+		#endif
+
+		if (setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof timeout) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt SO_SNDTIMEO error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		if (setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof timeout) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt SO_RCVTIMEO error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return true;
+	}
+
+	bool SetLinger(Logger& logger, SOCKET socket, u32 lingerSeconds)
+	{
+#if PLATFORM_MAC // Mac does not seem to automatically close the socket if the process crashes
+		struct linger so_linger;
+		so_linger.l_onoff = 1;
+		so_linger.l_linger = u16(lingerSeconds);
+
+		if (setsockopt(socket, SOL_SOCKET, SO_LINGER, (const char*)&so_linger, sizeof(so_linger)) < 0)
+			return logger.Error(TC("setsockopt SO_LINGER error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#endif
+		return true;
+	}
+
+	bool SetRecvBuf(Logger& logger, SOCKET socket, u32 windowSize)
+	{
+		if (setsockopt(socket, SOL_SOCKET, SO_RCVBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return true;
+	}
+
+	bool SetSendBuf(Logger& logger, SOCKET socket, u32 windowSize)
+	{
+		if (setsockopt(socket, SOL_SOCKET, SO_SNDBUF, (const char*)&windowSize, sizeof(windowSize)) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt TCP_NODELAY error: (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		return true;
+	}
+
+	bool SetKeepAlive(Logger& logger, SOCKET socket) // This will make sure that WSAPoll exits when the network cable is pulled
+	{
+		
+		int keepAliveTime = KeepAliveIdleSeconds; // Time of idle before it starts sending keep alive
+		int keepAliveTimeInterval = KeepAliveIntervalSeconds; // Time between each check (10 failures mean disconnect)
+
+
+		u32 value = 1;
+		if (setsockopt(socket, SOL_SOCKET, SO_KEEPALIVE, (const char*)&value, sizeof(value)) == SOCKET_ERROR)
+			return logger.Error(TC("setsockopt SO_KEEPALIVE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+
+#if PLATFORM_WINDOWS	
+		struct tcp_keepalive kaSettings;
+		DWORD bytesReturned;
+		kaSettings.onoff = 1;
+		kaSettings.keepalivetime = keepAliveTime * 1000;
+		kaSettings.keepaliveinterval = keepAliveTimeInterval * 1000; 
+		if (WSAIoctl(socket, SIO_KEEPALIVE_VALS, &kaSettings, sizeof(kaSettings), NULL, 0, &bytesReturned, NULL, NULL) == SOCKET_ERROR)
+			return logger.Error(TC("WSAIoctl SIO_KEEPALIVE_VALS (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#elif PLATFORM_LINUX
+		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPIDLE, &keepAliveTime, sizeof(int)) < 0)
+			return logger.Error(TC("setsockopt TCP_KEEPIDLE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPINTVL, &keepAliveTimeInterval, sizeof(int)) < 0)
+			return logger.Error(TC("setsockopt TCP_KEEPINTVL (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+		int keepAliveProbes = KeepAliveProbeCount; // Number of tests before timing out
+		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPCNT, &keepAliveProbes, sizeof(int)) < 0)
+			return logger.Error(TC("setsockopt TCP_KEEPCNT (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#else // PLATFORM_MAC
+		if (setsockopt(socket, IPPROTO_TCP, TCP_KEEPALIVE, &keepAliveTime, sizeof(int)) < 0)
+			return logger.Error(TC("setsockopt TCP_KEEPALIVE (error: %s)"), LastErrorToText(WSAGetLastError()).data);
+#endif
+		return true;
+	}
+
+	#if !defined(TCP_INFO_v0) && PLATFORM_WINDOWS
+	enum TCPSTATE {};
+	struct TCP_INFO_v0
+	{
+		TCPSTATE State;
+		ULONG    Mss;
+		ULONG64  ConnectionTimeMs;
+		BOOLEAN  TimestampsEnabled;
+		ULONG    RttUs;
+		ULONG    MinRttUs;
+		ULONG    BytesInFlight;
+		ULONG    Cwnd;
+		ULONG    SndWnd;
+		ULONG    RcvWnd;
+		ULONG    RcvBuf;
+		ULONG64  BytesOut;
+		ULONG64  BytesIn;
+		ULONG    BytesReordered;
+		ULONG    BytesRetrans;
+		ULONG    FastRetrans;
+		ULONG    DupAcksIn;
+		ULONG    TimeoutEpisodes;
+		UCHAR    SynRetrans;
+	};
+	#endif
+
+	#ifndef SIO_TCP_INFO     // older MinGW headers
+	#define SIO_TCP_INFO  _WSAIORW(IOC_VENDOR,0x50)
+	#endif
+
+
+#if PLATFORM_WINDOWS
+	struct LinuxTcpInfo        
+	{
+		u8 tcpi_state;         
+		u8 tcpi_ca_state;
+		u8 tcpi_retransmits;
+		u8 tcpi_probes;
+		u8 tcpi_backoff;
+		u8 tcpi_options;
+		u8 tcpi_snd_wscale : 4,
+		   tcpi_rcv_wscale : 4;
+
+		u32 tcpi_rto;          
+		u32 tcpi_ato;
+		u32 tcpi_snd_mss;
+		u32 tcpi_rcv_mss;
+
+		u32 tcpi_unacked;      
+		u32 tcpi_sacked;
+		u32 tcpi_lost;
+		u32 tcpi_retrans;      
+		u32 tcpi_fackets;
+
+		u32 tcpi_last_data_sent;
+		u32 tcpi_last_ack_sent;
+		u32 tcpi_last_data_recv;
+		u32 tcpi_last_ack_recv;
+
+		u32 tcpi_pmtu;
+		u32 tcpi_rcv_ssthresh;
+		u32 tcpi_rtt;           
+		u32 tcpi_rttvar;        
+		u32 tcpi_snd_ssthresh;
+		u32 tcpi_snd_cwnd;      
+		u32 tcpi_advmss;
+		u32 tcpi_reordering;
+
+		u32 tcpi_rcv_rtt;
+		u32 tcpi_rcv_space;     
+
+		u32 tcpi_total_retrans; 
+
+		u64 tcpi_pacing_rate;    
+		u64 tcpi_max_pacing_rate;
+		u64 tcpi_bytes_acked;    
+		u64 tcpi_bytes_received; 
+		u64 tcpi_segs_out;       
+		u64 tcpi_segs_in;        
+
+		u32 tcpi_notsent_bytes;  
+		u32 tcpi_min_rtt;        
+		u32 tcpi_data_segs_in;
+		u32 tcpi_data_segs_out;
+
+		u64 tcpi_delivery_rate;  
+
+		u64 tcpi_busy_time;      
+		u64 tcpi_rwnd_limited;   
+		u64 tcpi_sndbuf_limited; 
+
+		u32 tcpi_delivered;
+		u32 tcpi_delivered_ce;
+
+		u64 tcpi_bytes_sent;
+		u64 tcpi_bytes_retrans;
+		u64 tcpi_dsack_dups;
+		u64 tcpi_reord_seen;
+
+		u32 tcpi_rtt_min;
+		u32 tcpi_rcv_rtt_min;
+	};
+#endif
+
+
+	bool LogTcpInfo(Logger& logger, SOCKET socket)
+	{
+	#if PLATFORM_WINDOWS
+		if (IsRunningWine())
+		{
+			static HMODULE wineDll = LoadLibrary(TC("UbaWine.dll.so"));
+			if (!wineDll)
+				return false;
+			using GetLinuxTcpInfoFunc = int WINAPI(SOCKET, void*, int*);
+			static auto GetLinuxTcpInfo = (GetLinuxTcpInfoFunc*)GetProcAddress(wineDll, "GetLinuxTcpInfo");
+			if (!GetLinuxTcpInfo)
+				return logger.Error(TC("GetLinuxTcpInfo not found in UbaWine dll"));
+			LinuxTcpInfo ti {};
+			int size = sizeof(LinuxTcpInfo);
+			int res = GetLinuxTcpInfo(socket, &ti, &size);
+			if (res != 0)
+				return logger.Error(TC("GetLinuxTcpInfo failed with error %i"), res);
+
+			u32 bytes_inflight_est = ti.tcpi_unacked * ti.tcpi_snd_mss + ti.tcpi_notsent_bytes;
+			logger.Info(TC("%i - RTT=%uus  InFlight=%u  Retrans=%u (Tot %u)  Dupacks=%u  State=%u RcvWnd=%u  RcvScale=%u"), (int)socket, ti.tcpi_rtt, bytes_inflight_est, ti.tcpi_retrans, ti.tcpi_total_retrans, ti.tcpi_snd_cwnd, ti.tcpi_state, ti.tcpi_rcv_space, ti.tcpi_rcv_wscale);
+			return true;
+		}
+
+		//TCP_INFO_v0 ti;
+		//ULONG version = 0; // Specify 0 to retrieve the v0 version of this structure.
+		//ULONG bytesReturned;
+		//if (WSAIoctl(socket, SIO_TCP_INFO, &version, sizeof(ULONG), &ti, sizeof(TCP_INFO_v0), &bytesReturned, NULL, NULL) == SOCKET_ERROR)
+		//	return logger.Error(TC("WSAIoctl SIO_TCP_INFO failed (%s)"), LastErrorToText(WSAGetLastError()).data);
+		//logger.Info(TC("RTT=%uµs  InFlight=%u  Retrans=%u  Dupacks=%u  State=%u RcvWnd=%u  RcvBuf=%u"), ti.RttUs, ti.BytesInFlight, ti.BytesRetrans, ti.DupAcksIn, ti.State, ti.RcvWnd, ti.RcvBuf);
+		return true;
+	#else
+		return false;
+		/*
+		struct tcp_info ti = {};
+		socklen_t len = sizeof(ti);
+		if (getsockopt(s, IPPROTO_TCP, TCP_INFO, &ti, &len) == 0)
+		{
+			printf("%s  rtt=%uµs  unacked=%u  retrans=%u  snd_cwnd=%u  state=%u\n",
+				   tag,
+				   ti.tcpi_rtt, ti.tcpi_unacked, ti.tcpi_retrans,
+				   ti.tcpi_snd_cwnd, ti.tcpi_state);
+		}
+		*/
+	#endif
+	}
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 }

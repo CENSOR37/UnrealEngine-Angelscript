@@ -9,13 +9,14 @@ namespace uba
 {
 	struct StorageServerCreateInfo : StorageCreateInfo
 	{
-		StorageServerCreateInfo(NetworkServer& s, const tchar* rootDir_, LogWriter& writer) : StorageCreateInfo(rootDir_, writer), server(s) { workManager = &server; }
+		StorageServerCreateInfo(NetworkServer& s, const tchar* rootDir_, LogWriter& writer) : StorageCreateInfo(rootDir_, writer, s), server(s) {}
 
 		void Apply(const Config& config);
 
 		NetworkServer& server;
 		bool allowHintAsFallback = true; // Will fallback to file system to recalculate cas if cas content does not exist anymore
 		bool writeReceivedCasFilesToDisk = false; // Write received files to disk. This is only useful if we expect same file to be written multiple times (requires deterministic outputs ofc)
+		bool createIndependentMappings = false; // Set to true if we want every store to end up in its own file mapping. This will use more memory but makes it possible to delete files
 		const tchar* zone = TC("");
 	};
 
@@ -96,8 +97,8 @@ namespace uba
 
 			FileHandle readFileHandle = InvalidFileHandle;
 			MappedView mappedView;
-			u8* memoryBegin = nullptr;
-			u8* memoryPos = nullptr;
+			const u8* memoryBegin = nullptr;
+			const u8* memoryPos = nullptr;
 			bool ownsMapping = false;
 
 			void Release(StorageServer& server, const tchar* reason);
@@ -141,5 +142,6 @@ namespace uba
 
 		bool m_allowHintAsFallback;
 		bool m_writeReceivedCasFilesToDisk;
+		bool m_createIndependentMappings;
 	};
 }

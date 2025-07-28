@@ -1,11 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "UbaProcess.h"
+#include "UbaApplicationRules.h"
 #include "UbaFileAccessor.h"
 #include "UbaProtocol.h"
 #include "UbaProcessStats.h"
 #include "UbaProcessUtils.h"
-#include "UbaApplicationRules.h"
+#include "UbaStorage.h"
 
 #if PLATFORM_WINDOWS
 #include "UbaDetoursPayload.h"
@@ -183,7 +184,6 @@ namespace uba
 			for (auto& pair : m_shared.writtenFiles)
 				if (pair.second.mappingHandle.IsValid())
 					CloseFileMapping(m_session.m_logger, pair.second.mappingHandle, pair.second.name.c_str());
-			ClearTempFiles();
 			delete &m_shared;
 		}
 	}
@@ -219,6 +219,7 @@ namespace uba
 		if (!m_session.PrepareProcess(*this, m_parentProcess != nullptr, realApplication, realWorkingDir))
 		{
 			m_exitCode = 44324;
+			CallExitedFunc();
 			return false;
 		}
 
@@ -434,7 +435,7 @@ namespace uba
 
 	bool ProcessImpl::HasFailedMessage()
 	{
-		return !m_messageSuccess;
+		return m_firstMessageError != MessageType_None;
 	}
 
 	bool ProcessImpl::WaitForExit(u32 millisecondsTimeout)
@@ -462,6 +463,16 @@ namespace uba
 		if (m_comMemory.memory)
 			m_cancelEvent.Set();
 		#endif
+	}
+
+	void ProcessImpl::TraverseOutputFiles(const Function<void(StringView file)>& func)
+	{
+		SCOPED_FUTEX_READ(m_shared.writtenFilesLock, lock);
+		for (auto& kv : m_shared.writtenFiles)
+		{
+			WrittenFile& wf = kv.second;
+			func(wf.name);
+		}
 	}
 
 	bool ProcessImpl::WaitForRead(PipeReader& outReader, PipeReader& errReader)
@@ -566,7 +577,7 @@ namespace uba
 			}
 
 
-			if (exitCode == 0 && !m_messageSuccess)
+			if (exitCode == 0 && m_firstMessageError != 0)
 				exitCode = UBA_EXIT_CODE(1);
 
 			bool isChild = m_parentProcess != nullptr;
@@ -588,7 +599,6 @@ namespace uba
 			m_trackedInputs.clear();
 
 			m_shared.writtenFiles.clear();
-			ClearTempFiles();
 		}
 
 		#if PLATFORM_WINDOWS
@@ -633,21 +643,7 @@ namespace uba
 			m_comMemory = {};
 		}
 
-		if (!m_parentProcess)
-			ClearTempFiles();
-
-		if (m_startInfo.exitedFunc)
-		{
-			auto exitedFunc = m_startInfo.exitedFunc;
-			auto userData = m_startInfo.userData;
-			m_startInfo.exitedFunc = nullptr;
-			m_startInfo.userData = nullptr;
-			ProcessHandle h;
-			h.m_process = this;
-			ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
-			exitedFunc(userData, h, exitedResponse);
-			h.m_process = nullptr;
-		}
+		CallExitedFunc();
 
 		UBA_ASSERT(m_refCount);
 
@@ -662,12 +658,29 @@ namespace uba
 		#endif
 	}
 
+	void ProcessImpl::CallExitedFunc()
+	{
+		if (!m_startInfo.exitedFunc)
+			return;
+		auto exitedFunc = m_startInfo.exitedFunc;
+		auto userData = m_startInfo.userData;
+		m_startInfo.exitedFunc = nullptr;
+		m_startInfo.userData = nullptr;
+		ProcessHandle h;
+		h.m_process = this;
+		ProcessExitedResponse exitedResponse = ProcessExitedResponse_None;
+		exitedFunc(userData, h, exitedResponse);
+		h.m_process = nullptr;
+	}
+
 	bool ProcessImpl::HandleSpecialApplication()
 	{
 	#if PLATFORM_WINDOWS
 		if (!Equals(m_startInfo.application, TC("ubacopy")))
 			return false;
 		const tchar* fromFileBegin = m_startInfo.arguments;
+		if (*fromFileBegin == '\"')
+			++fromFileBegin;
 		const tchar* fromFileEnd = TStrchr(fromFileBegin, '\"');
 		UBA_ASSERT(fromFileEnd);
 		if (!fromFileEnd)
@@ -696,11 +709,41 @@ namespace uba
 		temp.Clear().Append(toFileBegin, toFileEnd - toFileBegin);
 		FixPath(temp.data, workDir.data, workDir.count, toName);
 
+		UBA_ASSERTF(m_session.m_shouldWriteToDisk, TC("NotImplemented - Copy code path does not support keeping files in memory. (%s -> %s)"), fromName.data, toName.data);
+
 		DWORD oldAttributes = GetFileAttributes(toName.data);
 		if (oldAttributes != INVALID_FILE_ATTRIBUTES && (oldAttributes & FILE_ATTRIBUTE_READONLY))
 			SetFileAttributes(toName.data, oldAttributes & (~FILE_ATTRIBUTE_READONLY));
 
-		if (!CopyFileW(fromName.data, toName.data, false))
+		StringKey toKey = ToStringKeyLower(toName);
+
+		#if UBA_DEBUG_LOG_ENABLED
+		FileAccessor logFile(m_session.m_logger, m_startInfo.logFile);
+		bool logSuccess = *m_startInfo.logFile && logFile.CreateWrite();
+		auto writeLogLine = [&](const StringBufferBase& line)
+			{
+				if (!logSuccess)
+					return;
+				char buf[2*1024];
+				if (u32 written = line.Parse(buf, sizeof_array(buf)))
+					logFile.Write(buf, written - 1);
+				logFile.Write("\n", 1);
+			};
+		writeLogLine(StringBuffer<>().Appendf(TC("ProcessId: %u"), m_id));
+		writeLogLine(StringBuffer<>().Appendf(TC("CmdLine: %s %s"), m_startInfo.application, m_startInfo.arguments));
+		auto logGuard = MakeGuard([&]() { if (logSuccess) logFile.Close(); });
+		#endif
+
+		// We need to report before writing to flush out potential deferred cas creations
+		m_session.m_storage.ReportFileWrite(toKey, toName.data);
+
+		bool copySuccess = CopyFileW(fromName.data, toName.data, false);
+
+		#if UBA_DEBUG_LOG_ENABLED
+		writeLogLine(StringBuffer<>().Appendf(TC("T      CopyFileW %s to %s -> %s"), fromName.data, toName.data, (copySuccess?TC("true"):TC("true"))));
+		#endif
+
+		if (!copySuccess)
 		{
 			m_exitCode = GetLastError();
 			temp.Clear().Appendf(TC("Failed to copy %s to %s (%s)"), fromName.data, toName.data, LastErrorToText(m_exitCode).data);
@@ -708,9 +751,14 @@ namespace uba
 			return true;
 		}
 		
-		SetFileAttributes(toName.data, DefaultAttributes());
+		bool attributesSuccess = SetFileAttributes(toName.data, DefaultAttributes());(void)attributesSuccess;
 
-		StringKey toKey = ToStringKeyLower(toName);
+		#if UBA_DEBUG_LOG_ENABLED
+		writeLogLine(StringBuffer<>().Appendf(TC("T      SetFileAttributes %s -> %s"), toName.data, (attributesSuccess?TC("true"):TC("true"))));
+		#endif
+
+		m_session.m_storage.InvalidateCachedFileInfo(toKey);
+
 		m_session.RegisterCreateFileForWrite(toKey, toName, true);
 
 		//m_writtenFiles.try_emplace(name);
@@ -750,6 +798,12 @@ namespace uba
 		return CancelWithError(m_session.m_logger.Error(TC("Unknown message type %u"), messageType));
 	}
 
+	void ProcessImpl::CallSession(MessageType type, bool success)
+	{
+		if (!success && m_firstMessageError == MessageType_None)
+			m_firstMessageError = type;
+	}
+
 	void ProcessImpl::LogLine(bool printInSession, TString&& line, LogEntryType logType)
 	{
 		if (IsCancelled())// || m_startInfo.stdoutHandle != INVALID_HANDLE_VALUE)
@@ -766,7 +820,8 @@ namespace uba
 	{
 		InitMessage msg { *this };
 		InitResponse response;
-		m_messageSuccess = m_session.GetInitResponse(response, msg) && m_messageSuccess;
+		CallSession(MessageType_Init, m_session.GetInitResponse(response, msg));
+		writer.WriteU32(m_id);
 		writer.WriteBool(m_echoOn);
 		writer.WriteBool(m_parentProcess != nullptr);
 		writer.WriteString(m_startInfo.application);
@@ -801,7 +856,7 @@ namespace uba
 		msg.access = (FileAccess)reader.ReadByte();
 
 		CreateFileResponse response;
-		m_messageSuccess = m_session.CreateFile(response, msg) && m_messageSuccess;
+		CallSession(MessageType_CreateFile, m_session.CreateFile(response, msg));
 		writer.WriteString(response.fileName);
 		writer.WriteU64(response.size);
 		writer.WriteU32(response.closeId);
@@ -819,7 +874,7 @@ namespace uba
 		msg.loaderPaths = reader.GetPositionData();
 		
 		GetFullFileNameResponse response;
-		m_messageSuccess = m_session.GetFullFileName(response, msg) && m_messageSuccess;
+		CallSession(MessageType_GetFullFileName, m_session.GetFullFileName(response, msg));
 		writer.WriteString(response.fileName);
 		writer.WriteString(response.virtualFileName);
 		writer.WriteU32(response.mappedFileTableSize);
@@ -831,7 +886,7 @@ namespace uba
 		GetLongPathNameMessage msg { *this };
 		reader.ReadString(msg.fileName);
 		GetLongPathNameResponse response;
-		m_messageSuccess = m_session.GetLongPathName(response, msg) && m_messageSuccess;
+		CallSession(MessageType_GetLongPathName, m_session.GetLongPathName(response, msg));
 		writer.WriteU32(response.errorCode);
 		writer.WriteString(response.fileName);
 		return true;
@@ -851,7 +906,7 @@ namespace uba
 		if (msg.newNameKey != StringKeyZero)
 			reader.ReadString(msg.newName);
 		CloseFileResponse response;
-		m_messageSuccess = m_session.CloseFile(response, msg) && m_messageSuccess;
+		CallSession(MessageType_CloseFile, m_session.CloseFile(response, msg));
 		writer.WriteU32(response.directoryTableSize);
 		return true;
 	}
@@ -863,7 +918,7 @@ namespace uba
 		msg.fileNameKey = reader.ReadStringKey();
 		msg.closeId = reader.ReadU32();
 		DeleteFileResponse response;
-		m_messageSuccess = m_session.DeleteFile(response, msg) && m_messageSuccess;
+		CallSession(MessageType_DeleteFile, m_session.DeleteFile(response, msg));
 		writer.WriteBool(response.result);
 		writer.WriteU32(response.errorCode);
 		writer.WriteU32(response.directoryTableSize);
@@ -878,7 +933,7 @@ namespace uba
 		msg.toKey = reader.ReadStringKey();
 		reader.ReadString(msg.toName);
 		CopyFileResponse response;
-		m_messageSuccess = m_session.CopyFile(response, msg) && m_messageSuccess;
+		CallSession(MessageType_CopyFile, m_session.CopyFile(response, msg));
 		writer.WriteString(response.fromName);
 		writer.WriteString(response.toName);
 		writer.WriteU32(response.closeId);
@@ -896,7 +951,7 @@ namespace uba
 		reader.ReadString(msg.toName);
 		msg.flags = reader.ReadU32();
 		MoveFileResponse response;
-		m_messageSuccess = m_session.MoveFile(response, msg) && m_messageSuccess;
+		CallSession(MessageType_MoveFile, m_session.MoveFile(response, msg));
 		writer.WriteBool(response.result);
 		writer.WriteU32(response.errorCode);
 		writer.WriteU32(response.directoryTableSize);
@@ -910,7 +965,7 @@ namespace uba
 		reader.ReadString(msg.fileName);
 		msg.fileMode = reader.ReadU32();
 		ChmodResponse response;
-		m_messageSuccess = m_session.Chmod(response, msg) && m_messageSuccess;
+		CallSession(MessageType_Chmod, m_session.Chmod(response, msg));
 		writer.WriteU32(response.errorCode);
 		return true;
 	}
@@ -920,7 +975,7 @@ namespace uba
 		msg.nameKey = reader.ReadStringKey();
 		reader.ReadString(msg.name);
 		CreateDirectoryResponse response;
-		m_messageSuccess = m_session.CreateDirectory(response, msg) && m_messageSuccess;
+		CallSession(MessageType_CreateDirectory, m_session.CreateDirectory(response, msg));
 		writer.WriteBool(response.result);
 		writer.WriteU32(response.errorCode);
 		writer.WriteU32(response.directoryTableSize);
@@ -933,7 +988,7 @@ namespace uba
 		msg.nameKey = reader.ReadStringKey();
 		reader.ReadString(msg.name);
 		RemoveDirectoryResponse response;
-		m_messageSuccess = m_session.RemoveDirectory(response, msg) && m_messageSuccess;
+		CallSession(MessageType_RemoveDirectory, m_session.RemoveDirectory(response, msg));
 		writer.WriteBool(response.result);
 		writer.WriteU32(response.errorCode);
 		writer.WriteU32(response.directoryTableSize);
@@ -946,7 +1001,7 @@ namespace uba
 		reader.ReadString(msg.directoryName);
 		msg.directoryNameKey = reader.ReadStringKey();
 		ListDirectoryResponse response;
-		m_messageSuccess = m_session.GetListDirectoryInfo(response, msg.directoryName, msg.directoryNameKey) && m_messageSuccess;
+		CallSession(MessageType_ListDirectory, m_session.GetListDirectoryInfo(response, msg.directoryName, msg.directoryNameKey));
 		writer.WriteU32(response.tableSize);
 		writer.WriteU32(response.tableOffset);
 		return true;
@@ -954,36 +1009,62 @@ namespace uba
 
 	bool ProcessImpl::HandleUpdateTables(BinaryReader& reader, BinaryWriter& writer)
 	{
+		UBA_ASSERT(!m_shared.firstOverflowMessage);
+		bool isInit = reader.ReadBool();
 		writer.WriteU32(m_session.GetDirectoryTableSize());
 		writer.WriteU32(m_session.GetFileMappingSize());
-
-		if (m_tempFilesModified)
-		{
-			// This should be very rare (lld-link.exe uses it for mt.exe).. if we get too many temp files we'll need to rethink this design
-			SCOPED_READ_LOCK(m_shared.tempFilesLock, l);
-			writer.WriteU32(u32(m_shared.tempFiles.size()));
-			for (auto& kv : m_shared.tempFiles)
-			{
-				writer.WriteStringKey(kv.first);
-				writer.WriteU64(kv.second.mappingWritten);
-			}
-		}
-		else
-			writer.WriteU32(0);
-
-		return HandleGetWrittenFiles(reader, writer);
+		return HandleGetWrittenFiles(isInit, writer);
 	}
+
+	struct ProcessImpl::OverflowedWrittenFilesMessage
+	{
+		u8 buffer[CommunicationMemSize];
+		u64 written = 0;
+		OverflowedWrittenFilesMessage* next = nullptr;
+	};
 
 	bool ProcessImpl::HandleGetWrittenFiles(BinaryReader& reader, BinaryWriter& writer)
 	{
-		u32& writtenCount = *(u32*)writer.AllocWrite(4);
+		bool isInit = reader.ReadBool();
+		return HandleGetWrittenFiles(isInit, writer);
+	}
+
+	bool ProcessImpl::HandleGetWrittenFiles(bool isInit, BinaryWriter& writer)
+	{
+		if (auto msg = m_shared.firstOverflowMessage)
+		{
+			writer.WriteBytes(msg->buffer, msg->written);
+			m_shared.firstOverflowMessage = msg->next;
+			delete msg;
+			return true;
+		}
+
+		auto writtenCount = (u32*)writer.AllocWrite(4);
+		auto overflowed = (u8*)writer.AllocWrite(1);
+		*overflowed = 0;
+
+		BinaryWriter* w = &writer;
+		
+		BinaryWriter tempWriter(0, 0, 0);
+		OverflowedWrittenFilesMessage* activeOverflowMessage = nullptr;
+
 		u32 count = 0;
 		SCOPED_FUTEX_READ(m_shared.writtenFilesLock, lock);
 		for (auto& kv : m_shared.writtenFiles)
 		{
 			WrittenFile& wf = kv.second;
-			if (wf.owner == this)
-				continue;
+
+			if (!isInit)
+			{
+				// If file is owned by ancestor we also skip re-fetching it.. since we expect ancestor
+				// not to write to file while child process exists. if this changes we need to change approach
+				// and track write file stamp or something on the file and track what child processes have
+				bool ownedByThisOrAncestor = false;
+				for (ProcessImpl* it = this; it && !ownedByThisOrAncestor; it=it->m_parentProcess)
+					ownedByThisOrAncestor = wf.owner == it;
+				if (ownedByThisOrAncestor)
+					continue;
+			}
 
 			u64 fileSize;
 			if (wf.mappingHandle.IsValid())
@@ -993,14 +1074,54 @@ namespace uba
 			else if (wf.name == wf.backedName)
 				continue;
 
-			writer.WriteStringKey(kv.first);
-			writer.WriteString(wf.name);
-			writer.WriteString(wf.backedName);
-			writer.WriteU64(wf.mappingHandle.ToU64());
-			writer.WriteU64(fileSize);
+			if (w->GetCapacityLeft() < 1024)
+			{
+				// Close previous
+				*writtenCount = count;
+				*overflowed = 1;
+				count = 0;
+
+				// Create new message
+				auto newMsg = new OverflowedWrittenFilesMessage();
+
+				// Update active message if there is one
+				if (auto oldMsg = activeOverflowMessage)
+				{
+					oldMsg->written = w->GetPosition();
+					oldMsg->next = newMsg;
+				}
+				else
+				{
+					w = &tempWriter;
+					m_shared.firstOverflowMessage = newMsg;
+				}
+				activeOverflowMessage = newMsg;
+
+				// Setup writer and variables
+				tempWriter.Reset(newMsg->buffer, 0, sizeof_array(OverflowedWrittenFilesMessage::buffer));
+				writtenCount = (u32*)w->AllocWrite(4);
+				overflowed = (u8*)w->AllocWrite(1);
+				*overflowed = 0;
+			}
+
+			// This is an attempt to reduce size because we hit message max size (65536). Will need to split up in multiple messages eventually
+			StringView fileName(wf.name);
+			bool isInTemp = fileName.StartsWith(m_session.m_tempPath);
+			if (isInTemp)
+				fileName = fileName.Skip(m_session.m_tempPath.count);
+			w->WriteStringKey(kv.first);
+			w->WriteBool(isInTemp);
+			w->WriteString(fileName);
+			w->WriteString(wf.backedName);
+			w->Write7BitEncoded(wf.mappingHandle.ToU64());
+			w->Write7BitEncoded(fileSize);
 			++count;
 		}
-		writtenCount = count;
+
+		if (activeOverflowMessage)
+			activeOverflowMessage->written = w->GetPosition();
+
+		*writtenCount = count;
 		return true;
 	}
 
@@ -1157,18 +1278,6 @@ namespace uba
 		return true;
 	}
 
-	bool ProcessImpl::HandleCreateTempFile(BinaryReader& reader, BinaryWriter& writer)
-	{
-		CreateTempFile(reader, m_nativeProcessHandle, m_startInfo.application);
-		return true;
-	}
-
-	bool ProcessImpl::HandleOpenTempFile(BinaryReader& reader, BinaryWriter& writer)
-	{
-		OpenTempFile(reader, writer, m_startInfo.application);
-		return true;
-	}
-
 	bool ProcessImpl::HandleVirtualAllocFailed(BinaryReader& reader, BinaryWriter& writer)
 	{
 		StringBuffer<> allocType;
@@ -1280,7 +1389,7 @@ namespace uba
 
 		bool newProcess = false;
 		m_exitCode = prevExitCode;
-		m_messageSuccess = m_session.GetNextProcess(*this, newProcess, nextProcess, prevExitCode, statsReader) && m_messageSuccess;
+		CallSession(MessageType_GetNextProcess, m_session.GetNextProcess(*this, newProcess, nextProcess, prevExitCode, statsReader));
 		writer.WriteBool(newProcess);
 		m_exitCode = ~0u;
 		if (!newProcess)
@@ -1300,8 +1409,6 @@ namespace uba
 		m_trackedOutputs.clear();
 		m_shared.writtenFiles.clear();
 
-		ClearTempFiles();
-		
 		m_processStats = {};
 		m_sessionStats = {};
 		m_storageStats = {};
@@ -1354,88 +1461,9 @@ namespace uba
 		return true;
 	}
 
-	bool ProcessImpl::HandleTakeFileOwnership(BinaryReader& reader, BinaryWriter& writer)
-	{
-		StringKey fileNameKey = reader.ReadStringKey();
-		StringBuffer<> fileName;
-		reader.ReadString(fileName);
-
-		bool isOwner = false;
-		FileMappingHandle mappingHandle;
-		u64 mappingWritten = 0;
-
-		SCOPED_FUTEX(m_shared.writtenFilesLock, lock);
-		auto findIt = m_shared.writtenFiles.find(fileNameKey);
-		if (findIt != m_shared.writtenFiles.end())
-		{
-			WrittenFile& file = findIt->second;
-			isOwner = file.owner == this;
-			mappingHandle = file.mappingHandle;
-			mappingWritten = file.mappingWritten;
-			file.owner = this;
-			file.originalMappingHandle = {};
-		}
-		writer.WriteBool(isOwner);
-		writer.WriteU64(mappingHandle.ToU64());
-		writer.WriteU64(mappingWritten);
-		return true;
-	}
-
 	bool ProcessImpl::HandleRunSpecialProgram(BinaryReader& reader, BinaryWriter& writer)
 	{
 		m_session.RunSpecialProgram(*this, reader, writer);
-		return true;
-	}
-
-	bool ProcessImpl::CreateTempFile(BinaryReader& reader, ProcHandle nativeProcessHandle, const tchar* application)
-	{
-		StringKey key = reader.ReadStringKey();
-		StringBuffer<> fileName;
-		reader.ReadString(fileName);
-		FileMappingHandle mappingHandle = FileMappingHandle::FromU64(reader.ReadU64());
-		u64 mappingHandleSize = reader.ReadU64();
-
-		FileMappingHandle newHandle;
-		if (!DuplicateFileMapping(m_session.m_logger, nativeProcessHandle, mappingHandle, GetCurrentProcessHandle(), newHandle, 0, false, DUPLICATE_SAME_ACCESS, fileName.data))
-		{
-			m_session.m_logger.Error(TC("Failed to duplicate handle for temp file (%s)"), fileName.data);
-			return true;
-		}
-
-		SCOPED_WRITE_LOCK(m_shared.tempFilesLock, tempLock);
-		auto insres = m_shared.tempFiles.try_emplace(key, WrittenFile{ nullptr, StringKeyZero, fileName.data, fileName.data, newHandle, mappingHandleSize, mappingHandle });
-		if (insres.second)
-			return true;
-
-		++m_tempFilesModified;
-		WrittenFile& tempFile = insres.first->second;
-		FileMappingHandle oldMapping = tempFile.mappingHandle;
-		tempFile.mappingHandle = newHandle;
-		tempFile.mappingWritten = mappingHandleSize;
-		tempLock.Leave();
-		CloseFileMapping(m_session.m_logger, oldMapping, fileName.data);
-		return true;
-	}
-
-	bool ProcessImpl::OpenTempFile(BinaryReader& reader, BinaryWriter& writer, const tchar* application)
-	{
-		StringKey fileKey = reader.ReadStringKey();
-		StringBuffer<> fileName;
-		reader.ReadString(fileName);
-					
-		u64 mappingHandle = 0;
-		u64 mappingWritten = 0;
-
-		SCOPED_READ_LOCK(m_shared.tempFilesLock, lock);
-		auto findIt = m_shared.tempFiles.find(fileKey);
-		if (findIt != m_shared.tempFiles.end())
-		{
-			mappingHandle = findIt->second.mappingHandle.ToU64();
-			mappingWritten = findIt->second.mappingWritten;
-		}
-
-		writer.WriteU64(mappingHandle);
-		writer.WriteU64(mappingWritten);
 		return true;
 	}
 
@@ -1538,7 +1566,7 @@ namespace uba
 			if (!*detoursLib)
 				detoursLib = UBA_DETOURS_LIBRARY_ANSI;
 
-			StringBuffer<> application(m_realApplication);
+			StringBuffer<> application(m_startInfo.applicationStr);
 			m_session.VirtualizePath(application, m_startInfo.rootsHandle);
 
 			TString commandLine;
@@ -1749,7 +1777,6 @@ namespace uba
 			}
 
 			DetoursPayload payload;
-			payload.processId = m_id;
 			payload.hostProcess = hostProcess;
 			payload.cancelEvent = m_cancelEvent.GetHandle();
 			payload.writeEvent = m_writeEvent.GetHandle();
@@ -1785,7 +1812,7 @@ namespace uba
 		}
 
 		bool affinitySet = false;
-		if (!m_messageThread.Wait(0))
+		if (m_messageThread.IsInside())
 		{
 			GroupAffinity aff;
 			if (m_messageThread.GetGroupAffinity(aff))
@@ -2255,14 +2282,6 @@ namespace uba
 	}
 #endif
 
-	void ProcessImpl::ClearTempFiles()
-	{
-		for (auto& pair : m_shared.tempFiles)
-			if (pair.second.mappingHandle.IsValid())
-				CloseFileMapping(m_session.m_logger, pair.second.mappingHandle, pair.second.name.c_str());
-		m_shared.tempFiles.clear();
-	}
-
 	void ProcessImpl::WaitForParent()
 	{
 		u64 startTime = GetTime();
@@ -2293,4 +2312,8 @@ namespace uba
 		return false;
 	}
 
+	bool ProcessImpl::IsCalledFromThis() const
+	{
+		return m_messageThread.IsInside();
+	}
 }

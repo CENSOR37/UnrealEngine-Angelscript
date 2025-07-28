@@ -12,6 +12,10 @@
 #include "UbaTrace.h"
 #include <algorithm>
 
+#if defined(__clang__) && PLATFORM_WINDOWS && (defined(_M_X64) || defined(_M_IX86))
+#include <x86intrin.h>
+#endif
+
 //#include <oodle2.h>
 
 // TODO
@@ -1480,6 +1484,11 @@ namespace uba
 		return Min(workerCountToUse, u32(m_buckets.size()));
 	}
 
+	bool IsReadOnly(const ConnectionInfo& connectionInfo)
+	{
+		return connectionInfo.GetCryptoUserData() != 0;
+	}
+
 	UBA_NOINLINE bool CacheServer::HandleMessage(const ConnectionInfo& connectionInfo, u8 messageType, BinaryReader& reader, BinaryWriter& writer)
 	{
 		if (messageType != CacheMessageType_Connect && m_isRunningMaintenance)
@@ -1515,6 +1524,8 @@ namespace uba
 			logStr.Appendf(TC("Client %u connected"), connectionInfo.GetId());
 			if (clientVersion != CacheNetworkVersion)
 				logStr.Appendf(TC(" (v%u)"), clientVersion);
+			if (IsReadOnly(connectionInfo))
+				logStr.Appendf(TC(" (readonly)"));
 			if (!hint.empty())
 				logStr.Appendf(TC(" %s"), hint.c_str());
 			m_logger.Log(LogEntryType_Info, logStr);
@@ -1523,16 +1534,22 @@ namespace uba
 		}
 		case CacheMessageType_StorePathTable:
 		{
+			if (IsReadOnly(connectionInfo))
+				return false;
 			GetConnectionBucket(connectionInfo, reader).pathTable.ReadMem(reader, false);
 			return true;
 		}
 		case CacheMessageType_StoreCasTable:
 		{
+			if (IsReadOnly(connectionInfo))
+				return false;
 			GetConnectionBucket(connectionInfo, reader).casKeyTable.ReadMem(reader, false);
 			return true;
 		}
 		case CacheMessageType_StoreEntry:
 		{
+			if (IsReadOnly(connectionInfo))
+				return false;
 			u32 clientVersion;
 			auto& bucket = GetConnectionBucket(connectionInfo, reader, &clientVersion);
 			return HandleStoreEntry(bucket, reader, writer, clientVersion, connectionInfo.GetId());
@@ -1647,7 +1664,7 @@ namespace uba
 			if (!isInput)
 				continue;
 
-			u32 casKeyOffset;
+			u32 casKeyOffset = 0;
 			CasKey casKey;
 			if (!CreateCasKeyOffset(casKeyOffset, casKey, offset, inputs, TC("input")))
 				return false;
@@ -1757,7 +1774,7 @@ namespace uba
 		{
 			u32 outputOffset = u32(reader.Read7BitEncoded());
 
-			u32 casKeyOffset;
+			u32 casKeyOffset = 0;
 			CasKey casKey;
 			if (!CreateCasKeyOffset(casKeyOffset, casKey, outputOffset, outputs, TC("output")))
 				return false;

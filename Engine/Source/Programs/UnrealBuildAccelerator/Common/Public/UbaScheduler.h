@@ -129,7 +129,7 @@ namespace uba
 			bool canExecuteRemotely;
 		};
 
-		ReaderWriterLock m_processEntriesLock;
+		Futex m_processEntriesLock;
 		Vector<ProcessEntry> m_processEntries;
 		u32 m_processEntriesStart = 0;
 

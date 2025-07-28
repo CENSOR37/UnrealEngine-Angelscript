@@ -149,7 +149,7 @@ namespace uba
 	void Scheduler::SkipAllQueued()
 	{
 		Vector<ProcessStartInfo2*> skipped;
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 			if (entry.status == ProcessStatus_QueuedForCache || entry.status == ProcessStatus_QueuedForRun)
 			{
@@ -163,7 +163,7 @@ namespace uba
 
 	void Scheduler::Cleanup()
 	{
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 		{
 			UBA_ASSERTF(entry.status > ProcessStatus_Running, TC("Found processes in queue/running state when stopping scheduler."));
@@ -211,16 +211,8 @@ namespace uba
 		info2->rules = rules;
 
 		bool useCache = info.cacheBucketId && !m_cacheClients.empty() && rules->IsCacheable();
-
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
-		u32 index = u32(m_processEntries.size());
-		auto& entry = m_processEntries.emplace_back();
-		entry.info = info2;
-		entry.dependencies = dep;
-		entry.dependencyCount = info.dependencyCount;
-		entry.status = useCache ? ProcessStatus_QueuedForCache : ProcessStatus_QueuedForRun;
-		entry.canDetour = info.canDetour;
-		entry.canExecuteRemotely = info.canExecuteRemotely && info.canDetour;
+		bool canDetour = info.canDetour;
+		bool canExecuteRemotely = info.canExecuteRemotely && info.canDetour;
 
 		if (m_processConfigs)
 		{
@@ -232,11 +224,20 @@ namespace uba
 			lower.Replace('.', '_');
 			if (const ConfigTable* processConfig = m_processConfigs->GetTable(lower.data))
 			{
-				processConfig->GetValueAsBool(entry.canExecuteRemotely, TC("CanExecuteRemotely"));
-				processConfig->GetValueAsBool(entry.canDetour, TC("CanDetour"));
+				processConfig->GetValueAsBool(canExecuteRemotely, TC("CanExecuteRemotely"));
+				processConfig->GetValueAsBool(canDetour, TC("CanDetour"));
 			}
 		}
 
+		SCOPED_FUTEX(m_processEntriesLock, lock);
+		u32 index = u32(m_processEntries.size());
+		auto& entry = m_processEntries.emplace_back();
+		entry.info = info2;
+		entry.dependencies = dep;
+		entry.dependencyCount = info.dependencyCount;
+		entry.status = useCache ? ProcessStatus_QueuedForCache : ProcessStatus_QueuedForRun;
+		entry.canDetour = canDetour;
+		entry.canExecuteRemotely = canExecuteRemotely;
 		lock.Leave();
 
 		++m_totalProcesses;
@@ -257,7 +258,7 @@ namespace uba
 
 	bool Scheduler::IsEmpty()
 	{
-		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
 		return m_processEntries.size() <= m_finishedProcesses;
 	}
 
@@ -272,7 +273,7 @@ namespace uba
 			return 0;
 
 		u32 count = 0;
-		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 		{
 			if (!entry.canExecuteRemotely)
@@ -293,7 +294,7 @@ namespace uba
 			return 0;
 
 		float weight = 0;
-		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 		{
 			if (!entry.canExecuteRemotely)
@@ -340,7 +341,7 @@ namespace uba
 		if (processIndex == ~0u)
 			return;
 
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		if (m_processEntries[processIndex].status != ProcessStatus_Running)
 			return;
 		m_processEntries[processIndex].status = ProcessStatus_QueuedForRun;
@@ -354,7 +355,7 @@ namespace uba
 
 	void Scheduler::HandleCacheMissed(u32 processIndex)
 	{
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		UBA_ASSERT(m_processEntries[processIndex].status == ProcessStatus_DownloadingFromCache);
 		m_processEntries[processIndex].status = ProcessStatus_QueuedForRun;
 		m_processEntriesStart = Min(m_processEntriesStart, processIndex);
@@ -376,7 +377,7 @@ namespace uba
 		if (m_session.IsRemoteExecutionDisabled())
 			return;
 		u32 count = 0;
-		SCOPED_READ_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX_READ(m_processEntriesLock, lock);
 		for (auto& entry : m_processEntries)
 			count += u32(entry.canExecuteRemotely && entry.status <= ProcessStatus_QueuedForRun);
 		lock.Leave();
@@ -543,7 +544,7 @@ namespace uba
 		while (true)
 		{
 			ProcessStatus prevStatus;
-			SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+			SCOPED_FUTEX(m_processEntriesLock, lock);
 			u32 indexToRun = PopProcess(isLocal, prevStatus);
 			if (indexToRun == ~0u)
 				return false;
@@ -610,7 +611,7 @@ namespace uba
 		while (true)
 		{
 			ProcessStatus prevStatus;
-			SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+			SCOPED_FUTEX(m_processEntriesLock, lock);
 			u32 indexToRun = PopProcess(isLocal, prevStatus);
 			if (indexToRun == ~0u)
 				return false;
@@ -674,7 +675,7 @@ namespace uba
 
 		bool isDone = exitedResponse == ProcessExitedResponse_None;
 
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		auto& entry = m_processEntries[info.processIndex];
 
 		u32* dependencies = entry.dependencies;
@@ -1046,7 +1047,7 @@ namespace uba
 		}
 
 		// Return weight while running these tasks
-		SCOPED_WRITE_LOCK(m_processEntriesLock, lock);
+		SCOPED_FUTEX(m_processEntriesLock, lock);
 		m_activeLocalProcessWeight -= weight;
 		lock.Leave();
 

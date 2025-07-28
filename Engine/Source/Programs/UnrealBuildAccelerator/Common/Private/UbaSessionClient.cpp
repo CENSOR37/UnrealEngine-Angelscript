@@ -17,6 +17,18 @@
 
 namespace uba
 {
+	const tchar* ToString(MessageType type)
+	{
+		switch (type)
+		{
+			#define UBA_PROCESS_MESSAGE(x) case MessageType_##x: return TC(#x);
+			UBA_PROCESS_MESSAGES
+			#undef UBA_PROCESS_MESSAGE
+		default:
+			return TC("UnknownProcessMessage"); // Should never happen
+		}
+	}
+
 	void SessionClientCreateInfo::Apply(const Config& config)
 	{
 		SessionCreateInfo::Apply(config);
@@ -190,6 +202,11 @@ namespace uba
 	u64 SessionClient::GetBestPing()
 	{
 		return m_bestPing;
+	}
+
+	u32 SessionClient::GetMaxProcessCount()
+	{
+		return m_maxProcessCount;
 	}
 
 	bool SessionClient::Exists(const StringView& path, u32& outAttributes)
@@ -622,12 +639,12 @@ namespace uba
 						if (!m_storage.RetrieveCasFile(result, casKey, fileName.data, &m_fileMappingBuffer, memoryMapAlignment, allowProxy))
 							return m_logger.Error(TC("Error retrieving cas entry %s (%s)"), CasKeyString(casKey).str, fileName.data);
 						entry.success = true;
-						entry.size = result.size;
+						entry.contentSize = result.size;
 						entry.mapping = result.view.handle;
 						entry.mappingOffset = result.view.offset;
 					}
 
-					fileSize = entry.size;
+					fileSize = entry.contentSize;
 					if (entry.mapping.IsValid())
 						Storage::GetMappingString(newName, entry.mapping, entry.mappingOffset);
 					else
@@ -646,7 +663,7 @@ namespace uba
 						retryEntryGuard.Execute();
 
 					MemoryMap map;
-					if (!CreateMemoryMapFromFile(map, fileNameKey, newName.data, IsCompressed(newCasKey), memoryMapAlignment, fileName.data, nullptr, false))
+					if (!GetOrCreateMemoryMapFromFile(map, fileNameKey, newName.data, IsCompressed(newCasKey), memoryMapAlignment, fileName.data, nullptr, false))
 					{
 						if (!shouldRetry)
 							return false;
@@ -685,17 +702,30 @@ namespace uba
 
 	bool SessionClient::SendFiles(ProcessImpl& process, Timer& sendFiles)
 	{
+		auto& rules = *process.m_startInfo.rules;
+
 		StorageStatsScope storageStatsScope(process.m_storageStats);
 		for (auto& pair : process.m_shared.writtenFiles)
 		{
 			WrittenFile& file = pair.second;
+
+			if (StringView(file.name).StartsWith(m_tempPath) && !rules.KeepTempOutputFile(StringView(file.name)))
+			{
+				CloseFileMapping(m_logger, file.mappingHandle, file.backedName.c_str());
+				file.mappingHandle = {};
+				#if UBA_DEBUG
+				m_logger.Info(TC("Skipping sending back temp file %s"), file.name.c_str());
+				#endif
+				continue;
+			}
+
 			TimerScope timer(sendFiles);
 #ifdef _DEBUG
 			if (!pair.second.mappingHandle.IsValid())
-				m_logger.Warning(TC("%s is not using file mapping"), pair.first.c_str());
+				m_logger.Warning(TC("%s is not using file mapping"), file.name.c_str());
 #endif
 			bool keepMappingInMemory = IsWindows && !IsRarelyReadAfterWritten(process, file.name);
-			bool compressed = process.m_startInfo.rules->SendFileCompressedFromClient(file.name);
+			bool compressed = rules.SendFileCompressedFromClient(file.name);
 			if (!SendFile(file, process.GetId(), keepMappingInMemory, compressed))
 				return false;
 		}
@@ -711,7 +741,7 @@ namespace uba
 				return false;
 		}
 		if (casKey == CasKeyZero)
-			return m_logger.Error(TC("Failed to store cas on server for local file %s (size %llu destination %s)"), file.backedName.c_str(), file.mappingWritten, file.name.c_str());
+			return m_logger.Warning(TC("Failed to store cas on server for local file %s (size %llu destination %s)"), file.backedName.c_str(), file.mappingWritten, file.name.c_str());
 	
 		CloseFileMapping(m_logger, file.mappingHandle, file.backedName.c_str());
 		file.mappingHandle = {};
@@ -726,7 +756,7 @@ namespace uba
 			writer.WriteU32(file.attributes);
 			writer.WriteCasKey(casKey);
 			if (!msg.Send(reader, Stats().sendFileMsg))
-				return m_logger.Error(TC("Failed to send file %s to server"), file.backedName.c_str());
+				return m_logger.Warning(TC("Failed to send file %s to server"), file.backedName.c_str());
 		}
 
 		#if UBA_DEBUG_LOGGER
@@ -734,7 +764,7 @@ namespace uba
 		#endif
 
 		if (!reader.ReadBool())
-			return m_logger.Error(TC("Server failed to copy cas %s to %s (local source %s)"), CasKeyString(casKey).str, file.name.c_str(), file.backedName.c_str());
+			return m_logger.Warning(TC("Server failed to copy cas %s to %s (local source %s)"), CasKeyString(casKey).str, file.name.c_str(), file.backedName.c_str());
 		return true;
 	}
 
@@ -1646,7 +1676,10 @@ namespace uba
 			logger.Info(TC("Took more than %u seconds to send/receive ping%s"), timeoutSeconds, (m_pingTimeoutSecondsPrintCallstacks ? TC(". Printing callstacks") : TC("")));
 			if (m_pingTimeoutSecondsPrintCallstacks)
 				PrintAllCallstacks(logger);
-			m_client.ValidateNetwork(logger);
+			m_client.ValidateNetwork(logger, true);
+
+			while (!response.done.IsSet(2000))
+				m_client.ValidateNetwork(logger, false);
 
 		}
 		
@@ -1656,7 +1689,6 @@ namespace uba
 		{
 			LoggerWithWriter logger(g_consoleLogWriter);
 			logger.Info(TC("Ping finished after %s"), TimeToText(GetTime() - time).str);
-			m_client.ValidateNetwork(logger);
 		}
 
 		if (!msg.ProcessAsyncResults(reader) || msg.GetError())
@@ -2054,7 +2086,7 @@ namespace uba
 							if (process.HasFailedMessage()) // If there are failure caused by failed messages we send back for retry
 							{
 								if (session.m_loop)
-									session.SendReturnProcess(rec->handle.GetId(), TC("Failed message"));
+									session.SendReturnProcess(rec->handle.GetId(), StringBuffer<128>().Appendf(TC("Failed message (%s)"), ToString(process.m_firstMessageError)).data);
 								return;
 							}
 						}

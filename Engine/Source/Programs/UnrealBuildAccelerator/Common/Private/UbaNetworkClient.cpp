@@ -178,6 +178,7 @@ namespace uba
 		StackBinaryWriter<1024> handshakeData;
 		if (m_cryptoKey != InvalidCryptoKey)
 		{
+			handshakeData.WriteByte(1);
 			// If we have a crypto key we start by sending a predefined 128 bytes blob that is encrypted.
 			// If server decrypt it to the same blob, we're good on that part
 			u8* encryptedBuffer = handshakeData.AllocWrite(sizeof(EncryptionHandshakeString));//[1024];
@@ -461,25 +462,26 @@ namespace uba
 		logger.Info(TC(""));
 	}
 
-	void NetworkClient::ValidateNetwork(Logger& logger)
+	void NetworkClient::ValidateNetwork(Logger& logger, bool full)
 	{
-		UnorderedSet<NetworkBackend*> backends;
-		u32 connectionsCount;
+		UnorderedMap<NetworkBackend*, Vector<void*>> backends;
 		{
 			LogStallScope lss(logger, LogEntryType_Info, 1, TC("  Connections lock took %s"));
 			SCOPED_WRITE_LOCK(m_connectionsLock, lock);
 			lss.Leave();
 
-			connectionsCount = u32(m_connections.size());
 			u32 connectionIndex = 0;
 			for (auto& c : m_connections)
 			{
-				#if UBA_TRACK_NETWORK_TIMES
-				logger.Info(TC("  Connection %u - LastSend %s, LastHeaderRecv: %s, LastBodyRecv: %s"), connectionIndex++, TimeToText(c.lastSendTime - m_startTime).str, TimeToText(c.lastHeaderRecvTime - m_startTime).str, TimeToText(c.lastBodyRecvTime - m_startTime).str);
-				#else
-				logger.Info(TC("  Connection %u"), connectionIndex++);
-				#endif
-				backends.insert(c.backend);
+				if (full)
+				{
+					#if UBA_TRACK_NETWORK_TIMES
+					logger.Info(TC("  Connection %u - LastSend %s, LastHeaderRecv: %s, LastBodyRecv: %s"), connectionIndex++, TimeToText(c.lastSendTime - m_startTime).str, TimeToText(c.lastHeaderRecvTime - m_startTime).str, TimeToText(c.lastBodyRecvTime - m_startTime).str);
+					#else
+					logger.Info(TC("  Connection %u"), connectionIndex++);
+					#endif
+				}
+				backends[c.backend].push_back(c.backendConnection);
 			}
 		}
 
@@ -488,6 +490,7 @@ namespace uba
 			SCOPED_FUTEX(m_connectionsItLock, lock);
 		}
 
+		if (full)
 		{
 			LogStallScope lss(logger, LogEntryType_Info, 1, TC("  ActiveMessages lock took %s"));
 			SCOPED_WRITE_LOCK(m_activeMessagesLock, lock);
@@ -506,8 +509,8 @@ namespace uba
 				}
 		}
 
-		for (auto backend : backends)
-			backend->Validate(logger);
+		for (auto& kv : backends)
+			kv.first->Validate(logger, kv.second, full);
 	}
 
 	void NetworkClient::RegisterOnConnected(const OnConnectedFunction& function)

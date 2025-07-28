@@ -227,7 +227,13 @@ namespace uba
 		u64 m_nextFree = 0;
 	};
 
-	inline u8 HexToByte(tchar c) { return (c >= '0' && c <= '9') ? u8(c - '0') : u8(c - 'a' + 10); }
+	inline u8 HexToByte(tchar c)
+	{
+		if (c >= '0' && c <= '9') return u8(c - '0');
+		else if (c >= 'a' && c <= 'f') return u8(c - 'a' + 10);
+		else if (c >= 'A' && c <= 'F') return u8(c - 'A' + 10);
+		else return 0; // Invalid hex character
+	}
 	constexpr tchar g_hexChars[] = TC("0123456789abcdef");
 
 	// TODO: These are backwards but changing would break cas storage
@@ -274,6 +280,27 @@ namespace uba
 		}
 
 		return v;
+	}
+
+	constexpr tchar g_base64Chars[] = TC("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz");
+
+	inline u64 StringToValueBase62(const tchar* str, u64 len)
+	{
+		u64 result = 0;
+		const tchar* it = str;
+		const tchar* end = it + len;
+		while (it != end)
+		{
+			tchar c = *it++;
+			result *= 62;
+			if ('0' <= c && c <= '9')
+				result += c - '0';
+			else if ('A' <= c && c <= 'Z')
+				result += c - 'A' + 10;
+			else // if ('a' <= c && c <= 'z')
+				result += c - 'a' + 36;
+		}
+		return result;
 	}
 
 	inline u32 RoundUpPow2(u64 value)

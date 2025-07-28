@@ -36,8 +36,10 @@ namespace uba
 
 		virtual bool DecompressFileToMemory(const tchar* fileName, FileHandle fileHandle, u8* dest, u64 decompressedSize, const tchar* writeHint, u64 fileStartOffset) = 0;
 		virtual bool DecompressMemoryToMemory(const u8* compressedData, u64 compressedSize, u8* writeData, u64 decompressedSize, const tchar* readHint, const tchar* writeHint) = 0;
-		virtual bool CreateDirectory(const tchar* dir) = 0;
+		virtual bool CreateDirectory(const tchar* dir, bool* outAlreadyExists = nullptr) = 0;
 		virtual bool DeleteCasForFile(const tchar* file) = 0;
+		virtual bool GetFileSize(u64& outSize, const CasKey& casKey, const tchar* hint) = 0;
+		virtual bool GetFileData(void* outData, const CasKey& casKey, const tchar* hint) = 0;
 
 		struct RetrieveResult { CasKey casKey; u64 size = 0; MappedView view; };
 		virtual bool RetrieveCasFile(RetrieveResult& out, const CasKey& casKey, const tchar* hint, FileMappingBuffer* mappingBuffer = nullptr, u64 memoryMapAlignment = 1, bool allowProxy = true, u32 clientId = 0) = 0;
@@ -70,21 +72,37 @@ namespace uba
 		virtual void SetTrace(Trace* trace, bool detailed) {}
 		virtual void Ping() {}
 
-		struct WriteResult { FileMappingHandle mappingHandle; u64 size = InvalidValue; u64 offset = InvalidValue; };
-		virtual bool WriteCompressed(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* toFile, const void* header, u64 headerSize, u64 lastWriteTime = 0) = 0;
+		struct WriteResult
+		{
+			FileMappingHandle mappingHandle;
+			u64 mappingOffset = InvalidValue;
+			u64 storedSize = InvalidValue; // Stored size of the destination
+			u64 sourceStoredSize = InvalidValue; // Stored size of the source used to write compressed file
+			bool isIndependent = false;
+		};
+		virtual bool WriteCompressedFile(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* toFile, const void* header, u64 headerSize, u64 lastWriteTime = 0) = 0;
 
-		struct ExternalFileMapping { FileMappingHandle handle; u64 offset = 0; u64 size = 0; u64 lastWriteTime = 0; };
+		struct ExternalFileMapping
+		{
+			FileMappingHandle handle;
+			u64 offset = 0;
+			u64 size = 0;
+			u64 lastWriteTime = 0;
+			u64 storedSize = InvalidValue;
+			bool createIndependentMapping = false;
+		};
 		using ExternalFileMappingsProvider = Function<bool(ExternalFileMapping& out, StringKey fileNameKey, const tchar* fileName)>;
 		virtual void RegisterExternalFileMappingsProvider(ExternalFileMappingsProvider&& provider) {}
 	};
 
 	struct StorageCreateInfo
 	{
-		StorageCreateInfo(const tchar* rootDir_, LogWriter& w);
+		StorageCreateInfo(const tchar* rootDir_, LogWriter& w, WorkManager& wm);
 
 		void Apply(const Config& config);
 
 		LogWriter& writer;
+		WorkManager& workManager;
 		const tchar* rootDir;
 		u64 casCapacityBytes = 20llu * 1024 * 1024 * 1024;
 		u32 fileEntryTableWipeThreshold = 1'000'000;
@@ -95,7 +113,6 @@ namespace uba
 		bool writeToDisk = true;
 		bool keepTransientDataMapped = true;	// Will keep the transient data mapped in instead of doing map/unmap everytime we access it
 		bool allowDeleteVerified = false;
-		WorkManager* workManager = nullptr;
 		MutexHandle exclusiveMutex = InvalidMutexHandle; // Set this to hand over pre-exclusive access to storage. Storage will release mutex on shutdown
 		u8 casCompressor = 0;
 		u8 casCompressionLevel = 0;
@@ -122,8 +139,8 @@ namespace uba
 		virtual ~StorageImpl();
 
 		bool LoadCasTable(bool logStats = true, bool alwaysCheckAllFiles = false, bool* outWasTerminated = nullptr);
-		bool CheckCasContent(u32 workerCount);
-		bool CheckFileTable(const tchar* searchPath, u32 workerCount);
+		bool CheckCasContent();
+		bool CheckFileTable(const tchar* searchPath);
 		const tchar* GetTempPath();
 
 		virtual bool SaveCasTable(bool deleteIsRunningfile, bool deleteDropped = true) override;
@@ -137,8 +154,10 @@ namespace uba
 		virtual void PrintSummary(Logger& logger) override;
 
 		virtual bool DecompressFileToMemory(const tchar* fileName, FileHandle fileHandle, u8* dest, u64 decompressedSize, const tchar* writeHint, u64 fileStartOffset) override;
-		virtual bool CreateDirectory(const tchar* dir) override;
+		virtual bool CreateDirectory(const tchar* dir, bool* outAlreadyExists = nullptr) override;
 		virtual bool DeleteCasForFile(const tchar* file) override;
+		virtual bool GetFileSize(u64& outSize, const CasKey& casKey, const tchar* hint) override;
+		virtual bool GetFileData(void* outData, const CasKey& casKey, const tchar* hint) override;
 		virtual bool RetrieveCasFile(RetrieveResult& out, const CasKey& casKey, const tchar* hint, FileMappingBuffer* mappingBuffer = nullptr, u64 memoryMapAlignment = 1, bool allowProxy = true, u32 clientId = 0) override;
 		virtual bool VerifyAndGetCachedFileInfo(CachedFileInfo& out, StringKey fileNameKey, u64 verifiedLastWriteTime, u64 verifiedSize) override;
 		virtual bool InvalidateCachedFileInfo(StringKey fileNameKey) override;
@@ -171,16 +190,14 @@ namespace uba
 		bool HasBeenSeen(const CasKey& casKey);
 
 		virtual void RegisterExternalFileMappingsProvider(ExternalFileMappingsProvider&& provider) override;
-		virtual bool WriteCompressed(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* toFile, const void* header, u64 headerSize, u64 lastWriteTime = 0) final;
-		bool WriteMemToCompressedFile(FileAccessor& destination, u32 workCount, const u8* uncompressedData, u64 fileSize, u64 maxUncompressedBlock, u64& totalWritten);
+		virtual bool WriteCompressedFile(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* toFile, const void* header, u64 headerSize, u64 lastWriteTime = 0) final;
 		bool WriteCasFileNoCheck(WriteResult& out, const StringKey& fileNameKey, const tchar* fileName, const CasKey& casKey, const tchar* casFile, bool storeCompressed);
 		bool WriteCasFile(WriteResult& out, const tchar* fileName, const CasKey& casKey);
 		bool VerifyExisting(bool& outReturnValue, ScopedWriteLock& entryLock, const CasKey& casKey, CasEntry& casEntry, StringBufferBase& casFile);
-		bool AddCasFile(StringKey fileNameKey, const tchar* fileName, const CasKey& casKey, bool deferCreation);
+		bool AddCasFile(StringKey fileNameKey, const tchar* fileName, const CasKey& casKey, bool deferCreation, u64 fileSize = InvalidValue, u64 lastWriteTime = 0);
 		void CasEntryAccessed(const CasKey& casKey);
 		virtual bool IsDisallowedPath(const tchar* fileName);
 		virtual bool DecompressMemoryToMemory(const u8* compressedData, u64 compressedSize, u8* writeData, u64 decompressedSize, const tchar* readHint, const tchar* writeHint) override;
-		bool DecompressMemoryToFile(u8* compressedData, FileAccessor& destination, u64 decompressedSize, bool useNoBuffering);
 
 		void CasEntryAccessed(CasEntry& entry);
 		void CasEntryWritten(CasEntry& entry, u64 size);
@@ -199,10 +216,10 @@ namespace uba
 		struct FileEntry;
 		FileEntry& GetOrCreateFileEntry(const StringKey& fileNameKey);
 		CasEntry& GetOrCreateCasEntry(const CasKey& casKey);
+		bool GetFileEntry(FileEntry*& out, const tchar* file);
 
-		WorkManager* m_workManager;
 		MutableLogger m_logger;
-
+		WorkManager& m_workManager;
 		BufferSlots m_bufferSlots;
 
 		StringBuffer<> m_rootDir;
@@ -232,7 +249,7 @@ namespace uba
 			CasKey key;
 			CasEntry* prevAccessed = nullptr;
 			CasEntry* nextAccessed = nullptr;
-			u64 size = 0;
+			u64 size = 0; // Stored size of cas entry. Can be both compressed or uncompressed
 			u16 readCount = 0; // This is set while file is being read over network
 			bool verified = false; // This flag needs to be set for below flags to be reliable. if this is false below flags are assumptions
 			bool exists = false; // File exists on disk
@@ -240,6 +257,7 @@ namespace uba
 			bool beingWritten = false; // This is set while file is being written (when coming from network)..
 			bool disallowed = false; // This is set if cas is created from disallowed file
 
+			bool mappingIsIndependent = false; // if true, mappingHandle is stand-alone and must be manually deleted from the outside using DropCasFile
 			FileMappingHandle mappingHandle;
 			u64 mappingOffset = 0;
 			u64 mappingSize = 0;
@@ -277,9 +295,9 @@ namespace uba
 
 		FileMappingBuffer m_casDataBuffer;
 
-		ReaderWriterLock m_deferredCasCreationLookupLock;
+		Futex m_deferredCasCreationLookupLock;
 		using NameToCas = UnorderedMap<StringKey, CasKey>;
-		struct DeferedCasCreation { StringKey fileNameKey; TString fileName; List<NameToCas::iterator> names; };
+		struct DeferedCasCreation { StringKey fileNameKey; TString fileName; List<NameToCas::iterator> names; u64 fileSize = InvalidValue; u64 lastWriteTime = 0;};
 		UnorderedMap<CasKey, DeferedCasCreation> m_deferredCasCreationLookup;
 		NameToCas m_deferredCasCreationLookupByName;
 

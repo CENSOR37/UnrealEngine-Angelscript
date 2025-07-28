@@ -459,7 +459,7 @@ NTSTATUS Detoured_NtQueryFullAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes,
 	DevirtualizePath(fixedName);
 
 	FileAttributes attr;
-	Shared_GetFileAttributes(attr, fixedName.data);
+	Shared_GetFileAttributes(attr, fixedName);
 
 	if (!attr.useCache)
 	{
@@ -856,7 +856,9 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 	bool useContent = IsContentUse(DesiredAccess, CreateDisposition);
 	bool isWrite = IsWrite(DesiredAccess, CreateDisposition);
 	bool isThrowAway = g_rules->IsThrowAway(fileName, g_runningRemote);
-	bool keepInMemory = KeepInMemory(fileName, isWrite) || ((isWrite || isDeleteOnClose) && g_rules->IsOutputFile(fileName)) || isThrowAway;
+	bool keepInMemory = g_allowKeepFilesInMemory && g_rules->KeepInMemory(fileName, g_systemTemp, g_runningRemote, isWrite);
+	
+	keepInMemory = keepInMemory || ((isWrite || isDeleteOnClose) && g_rules->IsOutputFile(fileName, g_systemTemp) && g_allowKeepFilesInMemory) || (isWrite && isThrowAway);
 
 #if UBA_DEBUG_LOG_ENABLED
 	const wchar_t* isWriteStr = isWrite ? L" WRITE" : L""; (void)isWriteStr;
@@ -904,7 +906,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 			if (!isWrite && !isSystemOrTempFile) // We need to skip SystemTemp.. lots of stuff going on there.
 			{
 				CHECK_PATH(fileNameLower);
-				dirTableOffset = Rpc_GetEntryOffset(fileNameKey, fileName.data, fileName.count, checkIfDir);
+				dirTableOffset = Rpc_GetEntryOffset(fileNameKey, fileName, checkIfDir);
 
 				bool allowEarlyOut = true;
 				if (dirTableOffset == ~u32(0))
@@ -954,7 +956,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 
 				// If file is an output file we still allllow this path and accept wrong (compressed) size.
 				// This is a bit hacky but we don't want to transfer and decompress file just to get the size
-				if (allowEarlyOut && !useContent && !isWriteAttributes && (!CouldBeCompressedFile(fileName) || g_rules->IsOutputFile(fileName)))
+				if (allowEarlyOut && !useContent && !isWriteAttributes && (!CouldBeCompressedFile(fileName) || g_rules->IsOutputFile(fileName, g_systemTemp)))
 				{
 					auto dh = new DetouredHandle(HandleType_File);
 					dh->fileObject = new FileObject();
@@ -1196,14 +1198,17 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 
 		const wchar_t* handleStr = lpFileName + 1;
 		const wchar_t* handleStrEnd = wcschr(handleStr, '-');
+		u64 mappingOffset = 0;
 		if (!handleStrEnd)
 		{
-			UBA_ASSERT(handleStrEnd);
-			return STATUS_UNSUCCESSFUL;
+			handleStrEnd = handleStr + wcslen(handleStr);
 		}
-		HANDLE mappingHandle = FileMappingHandle::FromU64(StringToValue(handleStr, handleStrEnd - handleStr)).mh;
-		const wchar_t* mappingOffsetStr = handleStrEnd + 1;
-		u64 mappingOffset = StringToValue(mappingOffsetStr, wcslen(mappingOffsetStr));
+		else
+		{
+			const wchar_t* mappingOffsetStr = handleStrEnd + 1;
+			mappingOffset = StringToValueBase62(mappingOffsetStr, wcslen(mappingOffsetStr));
+		}
+		HANDLE mappingHandle = FileMappingHandle::FromU64(StringToValueBase62(handleStr, handleStrEnd - handleStr)).mh;
 		info.trueFileMapOffset = mappingOffset;
 
 		info.isFileMap = true;
@@ -1226,8 +1231,16 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 		return STATUS_SUCCESS;
 	}
 
-	auto TakeFileOwnershipFromSession = [&](FileMappingHandle mappingHandle, u64 mappingHandleSize)
+	if (lpFileName[0] == ':') // It is a HANDLE from session process. A written file that is writable
+	{
+		if (!info.memoryFile)
 		{
+			const wchar_t* handleStr = lpFileName + 1;
+			UBA_ASSERT(!wcschr(handleStr, '-'));
+			auto mappingHandle = FileMappingHandle::FromU64(StringToValueBase62(handleStr, wcslen(handleStr)));
+			UBA_ASSERT(info.size != InvalidValue);
+			u64 mappingHandleSize = info.size;
+
 			info.memoryFile = new MemoryFile(nullptr, false);
 			MemoryFile& mf = *info.memoryFile;
 			HANDLE newHandle = 0;
@@ -1241,24 +1254,6 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 			UBA_ASSERTF(mf.baseAddress, L"MapViewOfFile failed when opening temp file %ls (%u)", fileName.data, GetLastError());
 			mf.reserveSize = FileTypeMaxSize(fileName, isSystemOrTempFile);
 			mf.mappingHandle.mh = newHandle;
-		};
-
-	if (lpFileName[0] == ':') // It is a HANDLE from session process. A written file that is writable
-	{
-		if (!info.memoryFile)
-		{
-			const wchar_t* handleStr = lpFileName + 1;
-			const wchar_t* handleStrEnd = wcschr(handleStr, '-');
-			if (!handleStrEnd)
-			{
-				UBA_ASSERT(handleStrEnd);
-				return STATUS_UNSUCCESSFUL;
-			}
-			auto mappingHandle = FileMappingHandle::FromU64(StringToValue(handleStr, handleStrEnd - handleStr));
-			UBA_ASSERT(!StringToValue(handleStrEnd + 1, wcslen(handleStrEnd + 1)));
-			UBA_ASSERT(info.size != InvalidValue);
-
-			TakeFileOwnershipFromSession(mappingHandle, info.size);
 		}
 
 		if (CreateDisposition != FILE_OPEN && CreateDisposition != FILE_OPEN_IF)
@@ -1279,68 +1274,86 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 
 		if (!info.memoryFile)
 		{
-			if (NeedsSharedMemory(fileName.data))
+			bool isOutput = (isWrite || isDeleteOnClose) && g_rules->IsOutputFile(fileName, g_systemTemp);
+			bool isLocal = !isOutput;
+			MemoryFile* mf = new MemoryFile(isLocal, FileTypeMaxSize(fileName, isSystemOrTempFile), isThrowAway, fileName.data);
+
+			if (!isThrowAway && CreateDisposition == FILE_OPEN)
 			{
-				#if UBA_DEBUG_LOG_ENABLED
-				memoryType = L"SHAREDMEMORY";
-				#endif
+				if (!isWrite)
 				{
-					RPC_MESSAGE(OpenTempFile, openTempFile)
-					writer.WriteStringKey(fileNameKey);
-					writer.WriteString(fileNameLower);
-					writer.Flush();
-					BinaryReader reader;
-					FileMappingHandle mappingHandle = FileMappingHandle::FromU64(reader.ReadU64());
-					u64 mappingHandleSize = reader.ReadU64();
-					pcs.Leave();
-					if (mappingHandle.IsValid())
-					{
-						TakeFileOwnershipFromSession(mappingHandle, mappingHandleSize);
-					}
-					else if (isWrite)
-					{
-						info.memoryFile = new MemoryFile(false, FileTypeMaxSize(fileName, isSystemOrTempFile), false, fileName.data);
-					}
-					else
-					{
-						DEBUG_LOG_DETOURED(funcName, L"(memory) not found (%ls)", fileName.data);
-						return STATUS_OBJECT_NAME_NOT_FOUND;
-					}
+					*hFileHandle = INVALID_HANDLE_VALUE;
+					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS (%ls) -> Error", fileName.data);
+					return STATUS_OBJECT_NAME_NOT_FOUND;
 				}
+
+				// We need to open file for read first and then copy content over to a memory file since this is actually a write
+				// (We end up in this code path is used for incremental linking)
+
+				DEBUG_LOG_DETOURED(funcName, L"INTERNAL READ FOR MEMORYWRITE (%ls) (%u %u)", fileName.data, CreateDisposition, CreateOptions);
+
+				HANDLE fileHandle;
+				IO_STATUS_BLOCK ioStatusBlock;
+				lookupLock.Leave();
+				NTSTATUS res2 = Shared_NtCreateFile(IsCreateFunc, &fileHandle, FILE_GENERIC_READ, ObjectAttributes, &ioStatusBlock, NULL, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_OPEN, FILE_SEQUENTIAL_ONLY|FILE_SYNCHRONOUS_IO_NONALERT, NULL, 0);
+				lookupLock.Enter();
+				if (res2 != STATUS_SUCCESS)
+				{
+					*hFileHandle = INVALID_HANDLE_VALUE;
+					DEBUG_LOG_DETOURED(funcName, L"NOTEXISTS (%ls) -> Error", fileName.data);
+					return res2;
+				}
+
+				BY_HANDLE_FILE_INFORMATION fileInfo2;
+				if (!GetFileInformationByHandle(fileHandle, &fileInfo2))
+				{
+					UBA_ASSERTF(false, TC("GetFileInformationByHandle failed when in NtCreateFile and open file for write (%s)"), fileName.data);
+					return STATUS_OBJECT_NAME_EXISTS;
+				}
+				u64 fileSize2 = ToLargeInteger(fileInfo2.nFileSizeHigh, fileInfo2.nFileSizeLow).QuadPart;
+
+				DetouredHandle tempDh(HandleType_File, INVALID_HANDLE_VALUE);
+				mf->EnsureCommitted(tempDh, fileSize2);
+				u64 left = fileSize2;
+				u8* writePos = mf->baseAddress;
+				while (left)
+				{
+					DWORD toRead = (DWORD)Min(left, u64(~0u));
+					DWORD read;
+					if (!ReadFile(fileHandle, writePos, toRead, &read, NULL))
+					{
+						UBA_ASSERTF(false, TC("%s"), fileName.data);
+						return STATUS_OBJECT_NAME_EXISTS;
+					}
+					writePos += read;
+					left -= read;
+				}
+				NtClose(fileHandle);
+		
+				mf->writtenSize = fileSize2;
+				mf->fileTime = ToLargeInteger(fileInfo2.ftCreationTime.dwHighDateTime, fileInfo2.ftCreationTime.dwLowDateTime).QuadPart;
+				mf->volumeSerial = fileInfo2.dwVolumeSerialNumber;
+				mf->fileIndex = ToLargeInteger(fileInfo2.nFileIndexHigh, fileInfo2.nFileIndexLow).QuadPart;
 			}
 			else
 			{
-				if (!isThrowAway && CreateDisposition == FILE_OPEN)
+				if (isOutput && (CreateDisposition & FILE_OPEN_IF) == 0)
 				{
-					if (!info.memoryFile)
-					{
-						*hFileHandle = INVALID_HANDLE_VALUE;
-						DEBUG_LOG_DETOURED(funcName, L"ALREADYEXISTS (%ls) -> Error", fileName.data);
-						return STATUS_OBJECT_NAME_EXISTS;//STATUS_OBJECT_NAME_NOT_FOUND;
-					}
+					UBA_ASSERTF(false, TC("Trying to open %s with openif. This is not supported"), fileName.data);
 				}
-				else
-				{
-					bool isOutput = (isWrite || isDeleteOnClose) && g_rules->IsOutputFile(fileName);
-					if (isOutput && (CreateDisposition & FILE_OPEN_IF) == 0)
-					{
-						UBA_ASSERTF(false, TC("Trying to open %s with openif. This is not supported"), fileName.data);
-					}
 
-					bool isLocal = !isOutput;
-					//UBA_ASSERTF(CreateDisposition != FILE_OPEN || Contains(fileName.data, L"vctip_"), TC("Unsupported disposition %u for file %s"), CreateDisposition, fileName.data);
-					info.memoryFile = new MemoryFile(isLocal, FileTypeMaxSize(fileName, isSystemOrTempFile), isThrowAway, fileName.data);
-				}
+				// TODO: Time should be in sync with host machine!
+				FILETIME ft;
+				SYSTEMTIME st;
+				GetSystemTime(&st);
+				SystemTimeToFileTime(&st, &ft);
+				mf->fileTime = (u64&)ft;
+				mf->volumeSerial = 1;
+				mf->fileIndex = InterlockedDecrement(&g_memoryFileIndexCounter);
 			}
 
-			// TODO: Time should be in sync with host machine!
-			FILETIME ft;
-			SYSTEMTIME st;
-			GetSystemTime(&st);
-			SystemTimeToFileTime(&st, &ft);
-			info.memoryFile->fileTime = (u64&)ft;
-			info.memoryFile->volumeSerial = 1;
-			info.memoryFile->fileIndex = InterlockedDecrement(&g_memoryFileIndexCounter);
+			info.created = true;
+			info.memoryFile = mf;
 		}
 		else
 		{
@@ -1404,7 +1417,7 @@ NTSTATUS NTAPI Shared_NtCreateFile(bool IsCreateFunc, PHANDLE hFileHandle, ACCES
 
 	UBA_ASSERT(info.originalName);
 	*hFileHandle = CreateFileHandle(*hFileHandle);
-	DEBUG_LOG_TRUE(funcName, L"%ls %llu (%ls)%s -> %ls", isWriteStr, uintptr_t(*hFileHandle), tempFileName.data, isDeleteOnClose ? TC(" DeleteOnClose") : TC(""), ToString(res).data);
+	DEBUG_LOG_TRUE(funcName, L"%ls %llu (%ls)%s (%u %u) -> %ls", isWriteStr, uintptr_t(*hFileHandle), tempFileName.data, isDeleteOnClose ? TC(" DeleteOnClose") : TC(""), CreateDisposition, CreateOptions, ToString(res).data);
 	return res;
 }
 
@@ -1415,9 +1428,16 @@ NTSTATUS NTAPI Detoured_NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAcce
 	return Shared_NtCreateFile(true, FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, EaBuffer, EaLength);
 }
 
+thread_local bool t_ntOpenFileDisallowed;
+
 NTSTATUS NTAPI Detoured_NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions)
 {
 	DETOURED_CALL(NtOpenFile);
+	if (t_ntOpenFileDisallowed)
+	{
+		DEBUG_LOG_DETOURED(L"NtOpenFile", L"(DISALLOWED)(%.*s) -> STATUS_OBJECT_NAME_NOT_FOUND", ObjectAttributes->ObjectName->Length / 2, ObjectAttributes->ObjectName->Buffer);
+		return STATUS_OBJECT_NAME_NOT_FOUND;
+	}
 	return Shared_NtCreateFile(false, FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, (PLARGE_INTEGER)NULL, 0L, ShareAccess, FILE_OPEN, OpenOptions, (PVOID)NULL, 0L);
 }
 
@@ -1563,7 +1583,7 @@ NTSTATUS NTAPI Detoured_NtClose(HANDLE handle)
 		mappingWritten = mf->writtenSize;
 
 		u32 orginalNameLen = TStrlen(fi.originalName);
-		if ((fo->deleteOnClose || IsWrite(fo->desiredAccess, 0)) && g_rules->IsOutputFile({fi.originalName, orginalNameLen}) && !g_rules->IsThrowAway(StringView(fi.originalName, orginalNameLen), g_runningRemote))
+		if ((fo->deleteOnClose || IsWrite(fo->desiredAccess, 0)) && g_rules->IsOutputFile({fi.originalName, orginalNameLen}, g_systemTemp) && !g_rules->IsThrowAway(StringView(fi.originalName, orginalNameLen), g_runningRemote))
 		{
 			// Need to report this file to host so it can be tracked in directory table
 			if (!mf->isReported)
@@ -1603,20 +1623,6 @@ NTSTATUS NTAPI Detoured_NtClose(HANDLE handle)
 				fo->ownsFileInfo = false;
 				fo->newName.clear();
 			}
-		}
-		else if (NeedsSharedMemory(fi.originalName) && IsWrite(fo->desiredAccess, 0))
-		{
-			UBA_ASSERT(!mf->isLocalOnly);
-			StringBuffer<> fixedName;
-			FixPath(fixedName, path);
-
-			RPC_MESSAGE(CreateTempFile, createTempFile)
-			writer.WriteStringKey(ToStringKeyLower(fixedName));
-			writer.WriteString(fixedName);
-			writer.WriteU64(mappingHandle.ToU64());
-			writer.WriteU64(mappingWritten);
-			writer.Flush();
-			BinaryReader reader;
 		}
 	}
 	else if (fo->deleteOnClose && dh.trueHandle == INVALID_HANDLE_VALUE) // We have used an optimized handle that actually never opens the file so we need to delete it manually
