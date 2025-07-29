@@ -44,6 +44,7 @@
 #include "Engine/Level.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWindow.h"
+#include "Widgets/Input/SButton.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Runtime/Launch/Resources/Version.h"
 #include "Testing/DiscoverTests.h"
