@@ -15,7 +15,9 @@ public:
 	class asITypeInfo* ScriptType = nullptr;
 	FGuid Guid;
 
-	UScriptStruct* GetNewestVersion() override
+	bool IsNameStableForNetworking() const override { return true; }
+
+        UScriptStruct * GetNewestVersion() override
 	{
 #if !AS_CAN_HOTRELOAD
 		return this;
