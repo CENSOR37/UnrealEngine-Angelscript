@@ -62,3 +62,35 @@ FArchive& FArchiveHasReferences::operator<<( UObject*& Obj )
 	}
 	return *this;
 }
+
+TArray<UObject*> FArchiveHasReferences::GetAllReferencers(const TArray<UObject*>& Referencees, const TSet<UObject*>* ObjectsToIgnore )
+{
+	return GetAllReferencers(TSet<UObject*>(Referencees), ObjectsToIgnore);
+}
+
+TArray<UObject*> FArchiveHasReferences::GetAllReferencers(const TSet<UObject*>& Referencees, const TSet<UObject*>* ObjectsToIgnore )
+{
+	TArray<UObject*> Ret;
+	if(Referencees.Num() > 0)
+	{
+		for (FThreadSafeObjectIterator It; It; ++It)
+		{
+			UObject* PotentialReferencer = *It;
+			if (ObjectsToIgnore && ObjectsToIgnore->Contains(PotentialReferencer))
+			{
+				continue;
+			}
+
+			if ( !Referencees.Contains(PotentialReferencer) )
+			{
+				// serialize the object, looking for any to SourceObjectsSet:
+				FArchiveHasReferences HasReferences(PotentialReferencer, Referencees);
+				if(HasReferences.HasReferences())
+				{
+					Ret.Add(PotentialReferencer);
+				}
+			}
+		}
+	}
+	return Ret;
+}
