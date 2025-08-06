@@ -320,7 +320,7 @@ int FAngelscriptBinds::CompileOutIfNoLog(int FunctionId)
 	auto& Manager = FAngelscriptManager::Get();
 	auto* Function = (asCScriptFunction*)Manager.Engine->GetFunctionById(FunctionId);
 
-	if (UE_BUILD_TEST || UE_BUILD_SHIPPING || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
+	if (((UE_BUILD_TEST || UE_BUILD_SHIPPING) && !USE_LOGGING_IN_SHIPPING) || (WITH_EDITOR && FAngelscriptManager::bSimulateCooked))
 	{
 		Function->compileOutType = asECompileOutType::CompileOutEntirely;
 	}
