@@ -781,25 +781,19 @@ void UNiagaraRendererProperties::CreateDefaultRendererWidget(TArray<TSharedPtr<S
 void UNiagaraRendererProperties::CreateRendererWidgetsForAssets(TConstArrayView<UObject*> InAssets, TSharedPtr<FAssetThumbnailPool> InThumbnailPool, TArray<TSharedPtr<SWidget>>& OutWidgets) const
 {
 	constexpr int32 ThumbnailSize = 32;
-
-	bool bNeedsDefaultWidget = true;
+	
 	for (UObject* Asset : InAssets)
 	{
 		if (Asset == nullptr)
 		{
+			CreateDefaultRendererWidget(OutWidgets);
 			continue;
 		}
-		bNeedsDefaultWidget = false;
 
 		TSharedPtr<FAssetThumbnail> AssetThumbnail = MakeShareable(new FAssetThumbnail(Asset, ThumbnailSize, ThumbnailSize, InThumbnailPool));
 
 		TSharedRef<SWidget> ThumbnailWidget = AssetThumbnail->MakeThumbnailWidget();
 		OutWidgets.Add(ThumbnailWidget);
-	}
-
-	if (bNeedsDefaultWidget)
-	{
-		CreateDefaultRendererWidget(OutWidgets);
 	}
 }
 

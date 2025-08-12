@@ -118,6 +118,9 @@ public:
 	void GetReadbackData(TArray<FReadbackData>& OutReadbackData) const override;
 	//~ End FComputeDataProviderRenderProxy Interface
 
+protected:
+	virtual FRDGBufferSRVRef GetBufferToGraphStringKeySRV(FRDGBuilder& GraphBuilder, int32& OutNumRemappedStringKeys) const;
+
 public:
 	FReadbackCallback AsyncReadbackCallback_RenderThread;
 
@@ -150,4 +153,8 @@ protected:
 
 	FName OutputPinLabel;
 	FName OutputPinLabelAlias;
+
+	FRDGBufferSRVRef BufferToGraphStringKeySRV = nullptr;
+
+	int32 NumRemappedStringKeys = INDEX_NONE;
 };

@@ -2790,6 +2790,11 @@ public class AndroidPlatform : Platform
 					}
 				}
 			}
+			else
+			{
+				// remember for retries
+				client.SetActive(PackageName, AFSToken, IPAddress);
+			}
 
 			// verify we connected to the right server
 			string DevicePackageName = client.Query("^packagename");

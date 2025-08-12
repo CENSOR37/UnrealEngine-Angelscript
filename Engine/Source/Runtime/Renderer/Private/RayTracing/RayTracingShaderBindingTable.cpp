@@ -438,6 +438,7 @@ FRayTracingSBTAllocation* FRayTracingShaderBindingTable::AllocateStaticRange(uin
 		TotalStaticAllocationCount++;
 	}
 	check(Allocation.Allocation->AllocatedLayers == AllocatedLayers);
+	check(Allocation.Allocation->GetSegmentCount() == FMath::CountBits((uint32)AllocatedLayers) * SegmentCount);
 	
 	Allocation.RefCount++;
 	return Allocation.Allocation;

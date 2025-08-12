@@ -802,10 +802,13 @@ void UWeightToolTransferManager::SetSourceMesh(USkeletalMesh* InSkeletalMesh)
 	SourcePreviewMesh->SetMaterials(MaterialSet.Materials);
 
 	// setup the mesh selection for the source
-	const FMeshDescription* MeshDescription =  UE::ToolTarget::GetMeshDescription(WeightTool->GetTarget(), SourceParams);
-	MeshSelector->SetMesh(SourcePreviewMesh, MeshDescription, ToolProperties->SourcePreviewOffset);
-	MeshSelector->SetIsEnabled(ToolProperties->EditingMode == EWeightEditMode::Mesh);
-	MeshSelector->SetComponentSelectionMode(ToolProperties->ComponentSelectionMode);
+	const FMeshDescription* MeshDescription =  UE::ToolTarget::GetMeshDescription(SourceTarget, SourceParams);
+	if (ensure(MeshDescription))
+	{
+		MeshSelector->SetMesh(SourcePreviewMesh, MeshDescription, ToolProperties->SourcePreviewOffset);
+		MeshSelector->SetIsEnabled(ToolProperties->EditingMode == EWeightEditMode::Mesh);
+		MeshSelector->SetComponentSelectionMode(ToolProperties->ComponentSelectionMode);
+	}
 
 	WeightTool->UpdateSelectorState();
 }
@@ -4752,9 +4755,10 @@ FCleanedEditMesh::FCleanedEditMesh(const FDynamicMesh3& InDynamicMesh, const FMe
 	OriginalDynamicMesh = InDynamicMesh;
 	OriginalMeshDescription = InMeshDescription;
 	
-	// if the mesh doesn't have any unused vertices, then we can skip making a cleaned duplicate and just use it directly
+	// if the mesh doesn't have any unused or non-manifold vertices, then we can skip making a cleaned duplicate and just use it directly
 	// (the getters will return the original mesh)
-	if (!OriginalDynamicMesh.HasUnusedVertices())
+	const FNonManifoldMappingSupport OriginalNonManifoldMapping(OriginalDynamicMesh);
+	if (!OriginalDynamicMesh.HasUnusedVertices() && !OriginalNonManifoldMapping.IsNonManifoldVertexInSource())
 	{
 		return;
 	}
@@ -4770,7 +4774,6 @@ FCleanedEditMesh::FCleanedEditMesh(const FDynamicMesh3& InDynamicMesh, const FMe
 	CleanedSubMesh = FDynamicSubmesh3(&OriginalDynamicMesh, AllTris);
 
 	// remap the non-manifold mapping from full mesh to partial mesh
-	FNonManifoldMappingSupport OriginalNonManifoldMapping(OriginalDynamicMesh);
 	TArray<int32> SubMeshVertexToNonManifoldVertexIDMap;
 	FDynamicMesh3& SubMeshDynamicMesh = CleanedSubMesh.GetSubmesh();
 	for (int32 SubMeshVertexID=0; SubMeshVertexID<SubMeshDynamicMesh.VertexCount(); ++SubMeshVertexID)

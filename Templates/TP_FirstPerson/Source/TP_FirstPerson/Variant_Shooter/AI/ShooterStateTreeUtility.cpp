@@ -224,69 +224,67 @@ EStateTreeRunStatus FStateTreeSenseEnemiesTask::EnterState(FStateTreeExecutionCo
 			[WeakContext = Context.MakeWeakExecutionContext()](AActor* SensedActor, const FAIStimulus& Stimulus)
 			{
 				// get the instance data inside the lambda
-				FInstanceDataType* LambdaInstanceData = WeakContext.MakeStrongExecutionContext().GetInstanceDataPtr<FInstanceDataType>();
+				const FStateTreeStrongExecutionContext StrongContext = WeakContext.MakeStrongExecutionContext();
 
-				if (!LambdaInstanceData)
+				if (FInstanceDataType* LambdaInstanceData = StrongContext.GetInstanceDataPtr<FInstanceDataType>())
 				{
-					return;
-				}
-
-				if (SensedActor->ActorHasTag(LambdaInstanceData->SenseTag))
-				{
-					bool bDirectLOS = false;
-
-					// calculate the direction of the stimulus
-					const FVector StimulusDir = (Stimulus.StimulusLocation - LambdaInstanceData->Character->GetActorLocation()).GetSafeNormal();
-
-					// infer the angle from the dot product between the character facing and the stimulus direction
-					const float DirDot = FVector::DotProduct(StimulusDir, LambdaInstanceData->Character->GetActorForwardVector());
-					const float MaxDot = FMath::Cos(FMath::DegreesToRadians(LambdaInstanceData->DirectLineOfSightCone));
-
-					// is the direction within our perception cone?
-					if (DirDot >= MaxDot)
+					if (SensedActor->ActorHasTag(LambdaInstanceData->SenseTag))
 					{
-						// run a line trace between the character and the sensed actor
-						FCollisionQueryParams QueryParams;
-						QueryParams.AddIgnoredActor(LambdaInstanceData->Character);
-						QueryParams.AddIgnoredActor(SensedActor);
+						bool bDirectLOS = false;
 
-						FHitResult OutHit;
+						// calculate the direction of the stimulus
+						const FVector StimulusDir = (Stimulus.StimulusLocation - LambdaInstanceData->Character->GetActorLocation()).GetSafeNormal();
 
-						// we have direct line of sight if this trace is unobstructed
-						bDirectLOS = !LambdaInstanceData->Character->GetWorld()->LineTraceSingleByChannel(OutHit, LambdaInstanceData->Character->GetActorLocation(), SensedActor->GetActorLocation(), ECC_Visibility, QueryParams);
+						// infer the angle from the dot product between the character facing and the stimulus direction
+						const float DirDot = FVector::DotProduct(StimulusDir, LambdaInstanceData->Character->GetActorForwardVector());
+						const float MaxDot = FMath::Cos(FMath::DegreesToRadians(LambdaInstanceData->DirectLineOfSightCone));
 
-					}
-
-					// check if we have a direct line of sight to the stimulus
-					if (bDirectLOS)
-					{
-						// set the controller's target
-						LambdaInstanceData->Controller->SetCurrentTarget(SensedActor);
-
-						// set the task output
-						LambdaInstanceData->TargetActor = SensedActor;
-
-						// set the flags
-						LambdaInstanceData->bHasTarget = true;
-						LambdaInstanceData->bHasInvestigateLocation = false;
-
-					// no direct line of sight to target
-					} else {
-
-						// if we already have a target, ignore the partial sense and keep on them
-						if (!IsValid(LambdaInstanceData->TargetActor))
+						// is the direction within our perception cone?
+						if (DirDot >= MaxDot)
 						{
-							// is this stimulus stronger than the last one we had?
-							if (Stimulus.Strength > LambdaInstanceData->LastStimulusStrength)
+							// run a line trace between the character and the sensed actor
+							FCollisionQueryParams QueryParams;
+							QueryParams.AddIgnoredActor(LambdaInstanceData->Character);
+							QueryParams.AddIgnoredActor(SensedActor);
+
+							FHitResult OutHit;
+
+							// we have direct line of sight if this trace is unobstructed
+							bDirectLOS = !LambdaInstanceData->Character->GetWorld()->LineTraceSingleByChannel(OutHit, LambdaInstanceData->Character->GetActorLocation(), SensedActor->GetActorLocation(), ECC_Visibility, QueryParams);
+
+						}
+
+						// check if we have a direct line of sight to the stimulus
+						if (bDirectLOS)
+						{
+							// set the controller's target
+							LambdaInstanceData->Controller->SetCurrentTarget(SensedActor);
+
+							// set the task output
+							LambdaInstanceData->TargetActor = SensedActor;
+
+							// set the flags
+							LambdaInstanceData->bHasTarget = true;
+							LambdaInstanceData->bHasInvestigateLocation = false;
+
+						// no direct line of sight to target
+						} else {
+
+							// if we already have a target, ignore the partial sense and keep on them
+							if (!IsValid(LambdaInstanceData->TargetActor))
 							{
-								// update the stimulus strength
-								LambdaInstanceData->LastStimulusStrength = Stimulus.Strength;
+								// is this stimulus stronger than the last one we had?
+								if (Stimulus.Strength > LambdaInstanceData->LastStimulusStrength)
+								{
+									// update the stimulus strength
+									LambdaInstanceData->LastStimulusStrength = Stimulus.Strength;
 
-								// set the investigate location
-								LambdaInstanceData->InvestigateLocation = Stimulus.StimulusLocation;
+									// set the investigate location
+									LambdaInstanceData->InvestigateLocation = Stimulus.StimulusLocation;
 
-								// set the investigate flag
-								LambdaInstanceData->bHasInvestigateLocation = true;
+									// set the investigate flag
+									LambdaInstanceData->bHasInvestigateLocation = true;
+								}
 							}
 						}
 					}

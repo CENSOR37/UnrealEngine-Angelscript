@@ -1532,6 +1532,12 @@ void UNiagaraScript::InvalidateAndEmptyDefaultDataInterfaces(int32 SlackCount, E
 
 		for (UNiagaraDataInterface* DataInterface : DataInterfacesPendingInvalidation)
 		{
+			// The data interface could have been GCed before we process invalidations
+			if (DataInterface == nullptr)
+			{
+				continue;
+			}
+
 			const FName OrigName = DataInterface->GetFName();
 
 			FNameBuilder InvalidatedName;

@@ -38,7 +38,13 @@ namespace UE::UMG
 		GAnimationBudgetMs,
 		TEXT("(Default: 0.0) EXPERIMENTAL: A per-frame animation budget to use for evaluation of all UMG animations this frame.")
 	);
+
 } // namespace UE::UMG
+
+// Array of widgets who started an animation while we were updating animated widgets.
+// Implemented as a static member to prevent modifications of the class layout for a 5.6.1 hotfix.
+// This is acceptable since UUMGSequenceTickManager is supposed to be a singleton.
+static TArray<TWeakObjectPtr<UUserWidget>> PendingWeakUserWidgetData;
 
 UUMGSequenceTickManager::UUMGSequenceTickManager(const FObjectInitializer& Init)
 	: Super(Init)
@@ -72,6 +78,10 @@ void UUMGSequenceTickManager::AddWidget(UUserWidget* InWidget)
 	{
 		WidgetData->bIsTicking = true;
 	}
+	else if (bIsTicking)
+	{
+		PendingWeakUserWidgetData.Add(WeakWidget);
+	}
 	else
 	{
 		WeakUserWidgetData.Add(WeakWidget, FSequenceTickManagerWidgetData());
@@ -90,6 +100,10 @@ void UUMGSequenceTickManager::OnWidgetTicked(UUserWidget* InWidget)
 	if (FSequenceTickManagerWidgetData* WidgetData = WeakUserWidgetData.Find(InWidget))
 	{
 		WidgetData->bIsTicking = true;
+	}
+	else if (bIsTicking)
+	{
+		PendingWeakUserWidgetData.Add(InWidget);
 	}
 	else
 	{
@@ -219,6 +233,15 @@ void UUMGSequenceTickManager::TickWidgetAnimations(float DeltaSeconds)
 	}
 
 	ForceFlush();
+
+	if (PendingWeakUserWidgetData.Num() > 0)
+	{
+		for (TWeakObjectPtr<UUserWidget> WeakWidget : PendingWeakUserWidgetData)
+		{
+			WeakUserWidgetData.Add(WeakWidget, FSequenceTickManagerWidgetData());
+		}
+		PendingWeakUserWidgetData.Reset();
+	}
 
 	if (!Runner->IsCurrentlyEvaluating())
 	{

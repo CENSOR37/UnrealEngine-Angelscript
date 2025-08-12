@@ -40,7 +40,7 @@ class SPCGGraphActionWidget : public SCompoundWidget
 		this->ChildSlot
 		[
 			SNew(SHorizontalBox)
-			.ToolTipText(InCreateData->Action->GetMenuDescription())
+			.ToolTipText(InCreateData->Action->GetTooltipDescription())
 			+ SHorizontalBox::Slot()
 			.AutoWidth()
 			[

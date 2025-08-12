@@ -10,14 +10,21 @@ namespace uba
 {
 	class Config;
 
+	////////////////////////////////////////////////////////////////////////////////////////////////////
+
 	struct NetworkBackendTcpCreateInfo
 	{
 		NetworkBackendTcpCreateInfo(LogWriter& w = g_consoleLogWriter) : logWriter(w) {}
 		LogWriter& logWriter;
+		u32 statusUpdateSeconds = 0; // Zero means never
 		bool disableNagle = true;
+		bool useOverlappedSend = true;
+		u32 iocpWorkerCount = 0; // Iocp is turned off by default
 
-		void Apply(Config& config, const tchar* tableName = TC("NetworkBackendTcp"));
+		void Apply(const Config& config, const tchar* tableName = TC("NetworkBackendTcp"));
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 
 	class NetworkBackendTcp : public NetworkBackend
 	{
@@ -39,7 +46,7 @@ namespace uba
 		virtual void DeleteConnection(void* connection) override;
 
 		virtual void GetTotalSendAndRecv(u64& outSend, u64& outRecv) override;
-		virtual void Validate(Logger& logger) override;
+		virtual void Validate(Logger& logger, const Vector<void*>& connections, bool full) override;
 
 	private:
 		bool EnsureInitialized(Logger& logger);
@@ -51,6 +58,12 @@ namespace uba
 		void ThreadRecv(Connection& connection);
 		bool SendSocket(Connection& connection, Logger& logger, const void* b, u64 bufferLen, const tchar* hint);
 		bool RecvSocket(Connection& connection, RecvCache& recvCache, void* b, u32& bufferLen, const tchar* hint, bool isFirstCall, bool allowLess);
+
+		void ThreadIocp();
+		bool PostIocpRead(Connection& connection, u8* data, u32 dataSize);
+
+		void ThreadStatus(u32 statusUpdateSeconds);
+		void PrintTcpStatistics(Logger& logger, u32 statusUpdateSeconds, void* prevStats);
 
 		LoggerWithWriter m_logger;
 		Futex m_listenEntriesLock;
@@ -66,6 +79,16 @@ namespace uba
 
 		#if PLATFORM_WINDOWS
 		bool m_wsaInitDone = false;
+		bool m_useOverlappedSend;
+		u16 m_iocpWorkerCount;
 		#endif
+
+		List<Thread> m_iocpThreads;
+		void* m_iocpHandle = nullptr;
+
+		Event m_tcpStatusLoop;
+		Thread m_tcpStatusThread;
 	};
+
+	////////////////////////////////////////////////////////////////////////////////////////////////////
 };

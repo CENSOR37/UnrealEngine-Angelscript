@@ -45,6 +45,7 @@ namespace uba
 		u64 size = 0;
 		u8* memory = nullptr;
 		bool isCompressed = true;
+		bool isIndependent = false;
 	};
 
 	enum FileMappingType : u8
@@ -63,8 +64,9 @@ namespace uba
 		bool AddPersistent(const tchar* name, FileHandle fileHandle, u64 size, u64 capacity);
 		void CloseDatabase();
 
-		MappedView AllocAndMapView(FileMappingType type, u64 size, u64 alignment, const tchar* hint, bool allowShrink = false);
-		MappedView MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint);
+		MappedView AllocAndMapView(FileMappingType type, u64 size, u64 alignment, const tchar* hint, bool allowShrink = false, bool isIndependent = false);
+		MappedView MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent = false);
+		MappedView MapViewWrite(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent = false);
 		MappedView MapView(const StringView& str, u64 size, const tchar* hint);
 		void UnmapView(MappedView view, const tchar* hint, u64 newSize = InvalidValue);
 		
@@ -90,6 +92,7 @@ namespace uba
 			bool keepMapped = false;
 		};
 
+		MappedView MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent, u32 desiredAccess);
 		MappedView AllocAndMapViewNoLock(File& file, u64 size, u64 alignment, const tchar* hint);
 		File& GetFile(FileMappingHandle handle, u8& outStorageIndex);
 

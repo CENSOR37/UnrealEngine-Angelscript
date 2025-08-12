@@ -196,7 +196,7 @@ static FAutoConsoleVariableRef CVarDisableLandscapeNaniteGI(
 
 static TAutoConsoleVariable<int32> CVarLumenSceneSurfaceCacheCaptureNaniteLandscape(
 	TEXT("r.LumenScene.SurfaceCache.CaptureNaniteLandscapes"),
-	1,
+	0,
 	TEXT("Whether to use Nanite landscape meshes when capturing landscape Lumen cards."),
 	FConsoleVariableDelegate::CreateStatic(&InvalidateRenderStateForLandscapeNaniteComponents),
 	ECVF_RenderThreadSafe | ECVF_Scalability
@@ -4416,12 +4416,9 @@ void ULandscapeComponent::GetStreamingRenderAssetInfo(FStreamingTextureLevelCont
 		}
 	}
 
-	// Heightmap has not been accounted for by GetUsedTextures on the material :
+	// Heightmap has usually not been accounted for by GetUsedTextures on the material (unless referenced directly by name, but that's borderline a hack) :
 	if (HeightmapTexture)
 	{
-		// Heightmap should not have been accounted for already:
-		check(OutStreamingRenderAssets.FindByPredicate([this](const FStreamingRenderAssetPrimitiveInfo& StreamingWeightmap) { return StreamingWeightmap.RenderAsset == HeightmapTexture; }) == nullptr);
-
 		FStreamingRenderAssetPrimitiveInfo& StreamingHeightmap = *new(OutStreamingRenderAssets)FStreamingRenderAssetPrimitiveInfo;
 		StreamingHeightmap.Bounds = BoundingSphere;
 

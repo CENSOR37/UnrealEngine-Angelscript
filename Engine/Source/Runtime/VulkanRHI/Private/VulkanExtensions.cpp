@@ -1121,7 +1121,7 @@ class FVulkanAMDBufferMarkerExtension : public FVulkanDeviceExtension
 public:
 
 	FVulkanAMDBufferMarkerExtension(FVulkanDevice* InDevice)
-		: FVulkanDeviceExtension(InDevice, VK_AMD_BUFFER_MARKER_EXTENSION_NAME, VULKAN_SUPPORTS_AMD_BUFFER_MARKER)
+		: FVulkanDeviceExtension(InDevice, VK_AMD_BUFFER_MARKER_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
 	{
 		bEnabledInCode = bEnabledInCode && UE::RHI::UseGPUCrashDebugging() && UE::RHICore::AllowVendorDevice();
 	}
@@ -1140,7 +1140,7 @@ class FVulkanNVDeviceDiagnosticCheckpointsExtension : public FVulkanDeviceExtens
 public:
 
 	FVulkanNVDeviceDiagnosticCheckpointsExtension(FVulkanDevice* InDevice)
-		: FVulkanDeviceExtension(InDevice, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, VULKAN_SUPPORTS_NV_DIAGNOSTICS)
+		: FVulkanDeviceExtension(InDevice, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
 	{
 		bEnabledInCode = bEnabledInCode && UE::RHI::UseGPUCrashDebugging() && UE::RHICore::AllowVendorDevice();
 	}
@@ -1159,7 +1159,7 @@ class FVulkanNVDeviceDiagnosticConfigExtension : public FVulkanDeviceExtension
 public:
 
 	FVulkanNVDeviceDiagnosticConfigExtension(FVulkanDevice* InDevice)
-		: FVulkanDeviceExtension(InDevice, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, VULKAN_SUPPORTS_NV_DIAGNOSTICS)
+		: FVulkanDeviceExtension(InDevice, VK_NV_DEVICE_DIAGNOSTICS_CONFIG_EXTENSION_NAME, VULKAN_EXTENSION_ENABLED)
 	{
 		bEnabledInCode = bEnabledInCode && UE::RHI::UseGPUCrashDebugging() && UE::RHICore::AllowVendorDevice();
 	}
@@ -1187,18 +1187,12 @@ public:
 			DeviceDiagnosticsConfigCreateInfoNV.flags = VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_SHADER_DEBUG_INFO_BIT_NV | VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_RESOURCE_TRACKING_BIT_NV | VK_DEVICE_DIAGNOSTICS_CONFIG_ENABLE_AUTOMATIC_CHECKPOINTS_BIT_NV;
 			AddToPNext(DeviceCreateInfo, DeviceDiagnosticsConfigCreateInfoNV);
 
-#if NV_AFTERMATH && (RHI_NEW_GPU_PROFILER == 0)
-			// Vulkan's breadcrumb / markers implementation differs from the one provided by RHICore.
-			// @todo unify the implementation so this isn't necessary
-			extern void AftermathResolveMarkerCallback(const void* Marker, void** ResolvedMarkerData, uint32_t * MarkerSize);
-			UE::RHICore::Nvidia::Aftermath::InitializeBeforeDeviceCreation([](const void* MarkerData, const uint32_t MarkerDataSize, void* UserData, void** ResolvedMarkerData, uint32_t* ResolvedMarkerDataSize) -> void
-			{
-				AftermathResolveMarkerCallback(MarkerData, ResolvedMarkerData, ResolvedMarkerDataSize);
-			});
+#if NV_AFTERMATH
+			UE::RHICore::Nvidia::Aftermath::InitializeBeforeDeviceCreation(true);
 
 			extern void AftermathLateAssociate(float TimeLimitSeconds, uint32 FrameLimit);
 			UE::RHICore::Nvidia::Aftermath::SetLateShaderAssociateCallback(AftermathLateAssociate);
-#endif
+#endif // NV_AFTERMATH
 		}
 	}
 

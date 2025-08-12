@@ -29,6 +29,14 @@ static TAutoConsoleVariable<int32> GRHIAllowAsyncComputeCvar(
 	ECVF_ReadOnly
 );
 
+static TAutoConsoleVariable<int32> GRHIAllowTransferQueueCvar(
+	TEXT("r.Vulkan.AllowTransferQueue"),
+	0,
+	TEXT("0 to disable transfer queue (if available)\n")
+	TEXT("1 to allow transfer queue"),
+	ECVF_ReadOnly
+);
+
 int32 GVulkanAllowConcurrentBuffer = 1;
 static TAutoConsoleVariable<int32> GCVarAllowConcurrentBuffer(
 	TEXT("r.Vulkan.AllowConcurrentBuffer"),
@@ -250,8 +258,9 @@ FVulkanDevice::FVulkanDevice(FVulkanDynamicRHI* InRHI, VkPhysicalDevice InGpu)
 	UE_LOG(LogVulkanRHI, Display, TEXT("- DeviceName: %s"), ANSI_TO_TCHAR(GpuProps.deviceName));
 	UE_LOG(LogVulkanRHI, Display, TEXT("- API=%d.%d.%d (0x%x) Driver=0x%x VendorId=0x%x"), VK_VERSION_MAJOR(GpuProps.apiVersion), VK_VERSION_MINOR(GpuProps.apiVersion), VK_VERSION_PATCH(GpuProps.apiVersion), GpuProps.apiVersion, GpuProps.driverVersion, GpuProps.vendorID);
 	UE_LOG(LogVulkanRHI, Display, TEXT("- DeviceID=0x%x Type=%s"), GpuProps.deviceID, VK_TYPE_TO_STRING(VkPhysicalDeviceType, GpuProps.deviceType));
-	UE_LOG(LogVulkanRHI, Display, TEXT("- Max Descriptor Sets Bound %d, Timestamps %d"), GpuProps.limits.maxBoundDescriptorSets, GpuProps.limits.timestampComputeAndGraphics);
-	UE_LOG(LogVulkanRHI, Display, TEXT("- Calibrated Timestamp Domain: %s."), VK_TYPE_TO_STRING(VkTimeDomainKHR, FVulkanPlatform::GetTimeDomain()));
+	UE_LOG(LogVulkanRHI, Display, TEXT("- Max Descriptor Sets Bound %d"), GpuProps.limits.maxBoundDescriptorSets);
+	UE_LOG(LogVulkanRHI, Display, TEXT("- Timestamps:  ComputeAndGraphics=%d  Domain=%s  Period=%f"), 
+		GpuProps.limits.timestampComputeAndGraphics, VK_TYPE_TO_STRING(VkTimeDomainKHR, FVulkanPlatform::GetTimeDomain()), GpuProps.limits.timestampPeriod);
 
 	ensureMsgf(VendorId != EGpuVendorId::Unknown, TEXT("Unknown vendor ID 0x%x"), GpuProps.vendorID);
 }
@@ -359,7 +368,10 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 		if (VKHasAllFlags(CurrProps.queueFlags, VK_QUEUE_TRANSFER_BIT))
 		{
 			// Prefer a non-gfx transfer queue
-			if (TransferQueueFamilyIndex == -1 && !VKHasAnyFlags(CurrProps.queueFlags, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+			if ((TransferQueueFamilyIndex == -1) &&
+				!VKHasAnyFlags(CurrProps.queueFlags, VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT) &&
+				(GRHIAllowTransferQueueCvar.GetValueOnAnyThread() != 0) &&
+				SupportsParallelRendering())
 			{
 				TransferQueueFamilyIndex = FamilyIndex;
 				bIsValidQueue = true;
@@ -411,44 +423,33 @@ void FVulkanDevice::CreateDevice(TArray<const ANSICHAR*>& DeviceLayers, FVulkanD
 
 	ActiveQueueFamilies.Reserve((int32)EVulkanQueueType::Count);
 
+	const uint32 NumBits = QueueFamilyProps[GfxQueueFamilyIndex].timestampValidBits;
+	UE_LOG(LogVulkanRHI, Display, TEXT("TimestampValidBits=%u"), NumBits);
+
 	// Create Graphics Queue, here we submit command buffers for execution
 	Queues[(int32)EVulkanQueueType::Graphics] = new FVulkanQueue(*this, GfxQueueFamilyIndex, EVulkanQueueType::Graphics);
 	ActiveQueueFamilies.Add(GfxQueueFamilyIndex);
 	if (ComputeQueueFamilyIndex == -1)
 	{
-		// If we didn't find a dedicated Queue, use the default one
-		ComputeQueueFamilyIndex = GfxQueueFamilyIndex;
+		// If we didn't find a dedicated Queue, leave it null
+		Queues[(int32)EVulkanQueueType::AsyncCompute] = nullptr;
 	}
 	else
-	{
-		bAsyncComputeQueue = true;
-		ActiveQueueFamilies.Add(ComputeQueueFamilyIndex);
-	}
-	Queues[(int32)EVulkanQueueType::AsyncCompute] = new FVulkanQueue(*this, ComputeQueueFamilyIndex, EVulkanQueueType::AsyncCompute);
-	if (TransferQueueFamilyIndex == -1)
-	{
-		// If we didn't find a dedicated Queue, use the default one
-		TransferQueueFamilyIndex = ComputeQueueFamilyIndex;
-	}
-	else
-	{
-		ActiveQueueFamilies.Add(TransferQueueFamilyIndex);
-	}
-	Queues[(int32)EVulkanQueueType::Transfer] = new FVulkanQueue(*this, TransferQueueFamilyIndex, EVulkanQueueType::Transfer);
-
-	uint64 NumBits = QueueFamilyProps[GfxQueueFamilyIndex].timestampValidBits;
-	if (NumBits > 0)
 	{
 		ensure(NumBits == QueueFamilyProps[ComputeQueueFamilyIndex].timestampValidBits);
-		if (NumBits == 64)
-		{
-			// Undefined behavior trying to 1 << 64 on uint64
-			TimestampValidBitsMask = UINT64_MAX;
-		}
-		else
-		{
-			TimestampValidBitsMask = ((uint64)1 << (uint64)NumBits) - (uint64)1;
-		}
+		Queues[(int32)EVulkanQueueType::AsyncCompute] = new FVulkanQueue(*this, ComputeQueueFamilyIndex, EVulkanQueueType::AsyncCompute);
+		ActiveQueueFamilies.Add(ComputeQueueFamilyIndex);
+	}
+
+	if (TransferQueueFamilyIndex == -1)
+	{
+		// If we didn't find a dedicated Queue, leave it null
+		Queues[(int32)EVulkanQueueType::Transfer] = nullptr;
+	}
+	else
+	{
+		Queues[(int32)EVulkanQueueType::Transfer] = new FVulkanQueue(*this, TransferQueueFamilyIndex, EVulkanQueueType::Transfer);
+		ActiveQueueFamilies.Add(TransferQueueFamilyIndex);
 	}
 
 	// Enumerate the available shading rates
@@ -1365,30 +1366,6 @@ void FVulkanDevice::InitGPU()
 		TempBlockAllocator = new VulkanRHI::FTempBlockAllocator(this, VulkanTempBlockSize, BlockAlignment, BufferUsageFlags);
 	}
 
-#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-	if (UE::RHI::UseGPUCrashDebugging())
-	{
-		VkBufferCreateInfo CreateInfo;
-		ZeroVulkanStruct(CreateInfo, VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO);
-		CreateInfo.size = GMaxCrashBufferEntries * sizeof(uint32_t);
-		CreateInfo.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-		VERIFYVULKANRESULT(VulkanRHI::vkCreateBuffer(Device, &CreateInfo, VULKAN_CPU_ALLOCATOR, &CrashMarker.Buffer));
-
-		VkMemoryRequirements MemReq;
-		FMemory::Memzero(MemReq);
-		VulkanRHI::vkGetBufferMemoryRequirements(Device, CrashMarker.Buffer, &MemReq);
-
-		CrashMarker.Allocation = DeviceMemoryManager.Alloc(false, CreateInfo.size, MemReq.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-			VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, nullptr, VULKAN_MEMORY_MEDIUM_PRIORITY, false, __FILE__, __LINE__);
-
-		uint32* Entry = (uint32*)CrashMarker.Allocation->Map(VK_WHOLE_SIZE, 0);
-		check(Entry);
-		// Start with 0 entries
-		*Entry = 0;
-		VERIFYVULKANRESULT(VulkanRHI::vkBindBufferMemory(Device, CrashMarker.Buffer, CrashMarker.Allocation->GetHandle(), 0));
-	}
-#endif
-
 	RenderPassManager = new FVulkanRenderPassManager(*this);
 
 	if (UseVulkanDescriptorCache())
@@ -1403,6 +1380,14 @@ void FVulkanDevice::InitGPU()
 	BindlessDescriptorManager->Init();
 
 	InitGlobalSamplers();
+
+	if (UE::RHI::UseGPUCrashBreadcrumbs())
+	{
+		ForEachQueue([](FVulkanQueue& Queue)
+			{
+				Queue.InitDiagnosticBuffer();
+			});
+	}
 
 	PipelineStateCache = new FVulkanPipelineStateCacheManager(this);
 
@@ -1489,23 +1474,6 @@ void FVulkanDevice::Destroy()
 	PipelineStateCache = nullptr;
 	StagingManager.Deinit();
 
-#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-	if (UE::RHI::UseGPUCrashDebugging())
-	{
-		if (CrashMarker.Buffer != VK_NULL_HANDLE)
-		{
-			VulkanRHI::vkDestroyBuffer(Device, CrashMarker.Buffer, VULKAN_CPU_ALLOCATOR);
-			CrashMarker.Buffer = VK_NULL_HANDLE;
-		}
-
-		if (CrashMarker.Allocation)
-		{
-			CrashMarker.Allocation->Unmap();
-			DeviceMemoryManager.Free(CrashMarker.Allocation);
-		}
-	}
-#endif // VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-
 	DeferredDeletionQueue.Clear();
 
 	BindlessDescriptorManager->Deinit();
@@ -1523,14 +1491,13 @@ void FVulkanDevice::Destroy()
 	delete TempBlockAllocator;
 	TempBlockAllocator = nullptr;
 
-	MemoryManager.Deinit();
-
 	for (int32 QueueIndex = 0; QueueIndex < (int32)EVulkanQueueType::Count; ++QueueIndex)
 	{
 		delete Queues[QueueIndex];
 		Queues[QueueIndex] = nullptr;
 	}
 
+	MemoryManager.Deinit();
 	FenceManager.Deinit();
 	DeviceMemoryManager.Deinit();
 	FVulkanChunkedPipelineCacheManager::Shutdown();
@@ -1660,7 +1627,7 @@ void FVulkanDevice::GetCalibrationTimestamp(FVulkanTiming& InOutTiming)
 	else
 	{
 		InOutTiming.GPUTimestamp = 0;
-		InOutTiming.CPUTimestamp = 0;
+		InOutTiming.CPUTimestamp = FPlatformTime::Cycles64();
 	}
 }
 #else
@@ -1694,9 +1661,12 @@ FGPUTimingCalibrationTimestamp FVulkanDevice::GetCalibrationTimestamp()
 
 void FVulkanDevice::ForEachQueue(TFunctionRef<void(FVulkanQueue&)> Callback)
 {
-	for (int32 QueueIndex = 0; QueueIndex < (int32)EVulkanQueueType::Count; ++QueueIndex)
+	for (int32 QueueIndex = 0; QueueIndex < Queues.Num(); ++QueueIndex)
 	{
-		Callback(*Queues[QueueIndex]);
+		if (Queues[QueueIndex])
+		{
+			Callback(*Queues[QueueIndex]);
+		}
 	}
 }
 
@@ -1743,7 +1713,7 @@ VkBuffer FVulkanDevice::CreateBuffer(VkDeviceSize BufferSize, VkBufferUsageFlags
 		BufferCreateInfo.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
 	}
 
-	if (bAsyncComputeQueue && GVulkanAllowConcurrentBuffer)
+	if (HasMultipleQueues() && GVulkanAllowConcurrentBuffer)
 	{
 		BufferCreateInfo.sharingMode = VK_SHARING_MODE_CONCURRENT;
 		BufferCreateInfo.queueFamilyIndexCount = ActiveQueueFamilies.Num();

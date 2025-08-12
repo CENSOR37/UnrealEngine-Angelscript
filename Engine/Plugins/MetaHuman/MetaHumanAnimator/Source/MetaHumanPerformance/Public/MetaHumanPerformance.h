@@ -501,6 +501,7 @@ private:
 
 	void UpdateCaptureDataConfigName();
 	TArray<UE::MetaHuman::FSequencedImageTrackInfo> CreateSequencedImageTrackInfos();
+	bool FootageCaptureDataViewLookupsAreValid() const;
 
 	ETimecodeAlignment PreviousTimecodeAlignment = ETimecodeAlignment::None;
 

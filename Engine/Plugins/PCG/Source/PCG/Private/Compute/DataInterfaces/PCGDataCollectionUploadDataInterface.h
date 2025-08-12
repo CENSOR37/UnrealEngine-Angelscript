@@ -66,6 +66,9 @@ public:
 	//~ End FComputeDataProviderRenderProxy Interface
 
 protected:
+	virtual FRDGBufferSRVRef GetBufferToGraphStringKeySRV(FRDGBuilder& GraphBuilder, int32& OutNumRemappedStringKeys) const override;
+
+protected:
 	TSharedPtr<FPCGDataUploadAdaptor> DataAdaptor;
 
 	TRefCountPtr<FRDGPooledBuffer> ExternalBufferForReuse;

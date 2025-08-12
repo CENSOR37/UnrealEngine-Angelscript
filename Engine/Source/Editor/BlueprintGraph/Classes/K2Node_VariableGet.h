@@ -64,6 +64,14 @@ public:
 	static FText GetPropertyTooltip(const FProperty* VariableProperty);
 	static FText GetBlueprintVarTooltip(const FBPVariableDescription& VarDesc);
 
+	/**
+	 * Will change the node's purity, and reallocate pins accordingly (adding/
+	 * removing exec pins).
+	 *
+	 * @param  bNewPurity  The new value for bNewPurity.
+	 */
+	void SetPurity(bool bNewPurity);
+
 private:
 
 	/** Adds pins required for the node to function in a impure manner */

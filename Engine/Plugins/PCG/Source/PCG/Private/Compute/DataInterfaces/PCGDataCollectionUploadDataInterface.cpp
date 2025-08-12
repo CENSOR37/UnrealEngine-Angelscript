@@ -162,4 +162,19 @@ void FPCGDataProviderDataCollectionUploadProxy::AllocateResources(FRDGBuilder& G
 			GraphBuilder.QueueBufferUpload(Counters, Zeroes.GetData(), Zeroes.Num() * Zeroes.GetTypeSize());
 		}
 	}
+
+	BufferToGraphStringKeySRV = GetBufferToGraphStringKeySRV(GraphBuilder, NumRemappedStringKeys);
+}
+
+FRDGBufferSRVRef FPCGDataProviderDataCollectionUploadProxy::GetBufferToGraphStringKeySRV(FRDGBuilder& GraphBuilder, int32& OutNumRemappedStringKeys) const
+{
+	if (!DataAdaptor || !DataAdaptor->UsesStringKeyRemap())
+	{
+		// No remap required.
+		return FPCGDataCollectionDataProviderProxy::GetBufferToGraphStringKeySRV(GraphBuilder, OutNumRemappedStringKeys);
+	}
+	else
+	{
+		return DataAdaptor->GetBufferToGraphStringKeySRV(GraphBuilder, OutNumRemappedStringKeys);
+	}
 }

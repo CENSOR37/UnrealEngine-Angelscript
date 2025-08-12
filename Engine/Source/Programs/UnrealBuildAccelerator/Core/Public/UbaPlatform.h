@@ -68,14 +68,16 @@ namespace uba
 	#define	sizeof_array(array) int(sizeof(array)/sizeof(array[0]))
 	#endif
 
-	#if 1//UBA_DEBUG
+	#if UBA_DEBUG
 	#define UBA_ASSERT(x) do { if (x) break; uba::UbaAssert(TC(""), __FILE__, __LINE__, #x, true, 543221, nullptr, 0); } while(false)
 	#define UBA_ASSERTF(x, fmt, ...) do { UBA_FMT_CHECK(fmt, ##__VA_ARGS__); if (x) break; uba::StringBuffer<> _buf; _buf.Appendf(fmt, ##__VA_ARGS__); uba::UbaAssert(_buf.data, __FILE__, __LINE__, #x, true, 543221, nullptr, 0); } while(false)
 	#define UBA_ASSERT_MESSAGEBOX 0
+	inline constexpr bool IsDebug = true;
 	#else
 	#define UBA_ASSERT(x) do { } while(false)
 	#define UBA_ASSERTF(x, ...) do { } while(false)
 	#define UBA_ASSERT_MESSAGEBOX 0
+	inline constexpr bool IsDebug = false;
 	#endif
 
 	#define UBA_NOT_IMPLEMENTED(x) UBA_ASSERTF(false, TC("%s not implemented!"), #x);
@@ -135,6 +137,7 @@ namespace uba
 	inline LARGE_INTEGER ToLargeInteger(u64 v) { LARGE_INTEGER li; li.QuadPart = (LONGLONG)v; return li; }
 	inline LARGE_INTEGER ToLargeInteger(u32 high, u32 low) { LARGE_INTEGER li; li.HighPart = (LONG)high; li.LowPart = low; return li; }
 	inline bool IsDirectory(u32 attributes) { return (attributes & FILE_ATTRIBUTE_DIRECTORY) != 0; }
+	inline bool IsExecutable(u32 attributes) { return false; }
 	inline bool IsUncPath(const tchar* path) { return path[0] == '\\' && path[1] == '\\'; }
 	#define TStrlen(s) u32(wcslen(s))
 	#define TStrchr(a, b) wcschr(a, b)
@@ -146,13 +149,14 @@ namespace uba
 	#define TStrcpy_s wcscpy_s
 	#define TStrcat_s wcscat_s
 	#define TStrdup _wcsdup
+	#define TFputs fputws
 	#define UBA_NOINLINE __declspec(noinline)
 	struct FileMappingHandle
 	{
 		bool operator==(const FileMappingHandle& o) const { return mh == o.mh; }
 		bool IsValid() const { return mh != 0; }
-		u64 ToU64() const { return u64(fh) | (u64(mh) << 32); }
-		static FileMappingHandle FromU64(u64 v) { return { (HANDLE)(v & ~0u), (HANDLE)(v >> 32) }; }
+		u64 ToU64() const { return u64(mh) | (u64(fh) << 32); }
+		static FileMappingHandle FromU64(u64 v) { return { (HANDLE)(v >> 32), (HANDLE)(v & ~0u) }; }
 		HANDLE fh = 0;
 		HANDLE mh = 0;
 	};
@@ -170,6 +174,7 @@ namespace uba
 	#define TStrcpy_s(a, b, c) strcpy_s(a, b, c)
 	#define TStrcat_s(a, b, c) strcat_s(a, b, c)
 	#define TStrdup strdup
+	#define TFputs fputs
 	#define localtime_s(a,b) localtime_r(b,a)
 	void strcpy_s(tchar* dest, u64 destCapacity, const tchar* source);
 	void strcat_s(tchar* dest, u64 destCapacity, const tchar* source);
@@ -178,6 +183,7 @@ namespace uba
 	inline u64 FromTimeSpec(const timespec& ts) { return u64(ts.tv_sec) * 10'000'000ull + u64(ts.tv_nsec/100); }
 	inline timespec ToTimeSpec(u64 time) { timespec ts; ts.tv_sec = time / 10'000'000ull; ts.tv_nsec = (time - (u64(ts.tv_sec) * 10'000'000ull)) * 100; return ts; }
 	inline bool IsDirectory(u32 attributes) { return S_ISDIR(attributes); }
+	inline bool IsExecutable(u32 attributes) { return (attributes & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0; }
 	inline bool IsUncPath(const tchar* path) { return false; }
 	#if PLATFORM_LINUX
 	inline constexpr bool CaseInsensitiveFs = false;

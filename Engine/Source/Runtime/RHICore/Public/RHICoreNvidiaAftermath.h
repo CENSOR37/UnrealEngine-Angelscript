@@ -30,6 +30,7 @@
 		// The optional ResolveMarkerFunc is provided for platform RHIs to replace the default marker resolution with something custom.
 		//
 		RHICORE_API void InitializeBeforeDeviceCreation(FResolveMarkerFunc ResolveMarkerFunc = {});
+		RHICORE_API void InitializeBeforeDeviceCreation(bool bResolveMarkers);
 
 		//
 		// Called by the crash handler to associate shaders after a GPU fault

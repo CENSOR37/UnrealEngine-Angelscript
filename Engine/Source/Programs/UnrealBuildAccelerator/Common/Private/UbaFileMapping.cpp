@@ -452,8 +452,28 @@ namespace uba
 		CloseMappingStorage(m_storage[MappedView_Persistent]);
 	}
 
-	MappedView FileMappingBuffer::AllocAndMapView(FileMappingType type, u64 size, u64 alignment, const tchar* hint, bool allowShrink)
+	MappedView FileMappingBuffer::AllocAndMapView(FileMappingType type, u64 size, u64 alignment, const tchar* hint, bool allowShrink, bool isIndependent)
 	{
+		if (isIndependent)
+		{
+			UBA_ASSERT(!allowShrink);
+			FileMappingHandle mapping = CreateMemoryMappingW(m_logger, PAGE_READWRITE, size, hint, TC("Independent"));
+			if (!mapping.IsValid())
+				return {};
+			u8* memory = MapViewOfFile(m_logger, mapping, FILE_MAP_WRITE, 0, size);
+			if (!memory)
+			{
+				CloseFileMapping(m_logger, mapping, hint);
+				return {};
+			}
+			MappedView res;
+			res.handle = mapping;
+			res.memory = memory;
+			res.size = size;
+			res.isIndependent = true;
+			return res;
+		}
+
 		MappingStorage& storage = m_storage[type];
 		File* file = PopFile(storage, size, alignment);
 		if (!file)
@@ -510,7 +530,7 @@ namespace uba
 			if (!MapViewCommit(data + commitStart, commitSize))
 			{
 				UnmapViewOfFile(m_logger, data, mapSize, hint);
-				m_logger.Error(TC("%s - Failed to allocate memory for %s (%s)"), f.name, hint, LastErrorToText().data);
+				m_logger.Error(TC("%s - Failed to allocate/map %s for %s (%s)"), f.name, BytesToText(commitSize).str, hint, LastErrorToText().data);
 				return res;
 			}
 
@@ -638,14 +658,39 @@ namespace uba
 		storage.availableFile = nullptr;
 	}
 
-	MappedView FileMappingBuffer::MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint)
+	MappedView FileMappingBuffer::MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent)
+	{
+		return MapView(handle, offset, size, hint, isIndependent, FILE_MAP_READ);
+	}
+
+	MappedView FileMappingBuffer::MapViewWrite(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent)
+	{
+		return MapView(handle, offset, size, hint, isIndependent, FILE_MAP_WRITE);
+	}
+
+	MappedView FileMappingBuffer::MapView(FileMappingHandle handle, u64 offset, u64 size, const tchar* hint, bool isIndependent, u32 desiredAccess)
 	{
 		UBA_ASSERT(handle.IsValid());// && (handle == m_files[0].handle || handle == m_files[1].handle));
+
+		MappedView res;
+
+		if (isIndependent)
+		{
+			u8* data = MapViewOfFile(m_logger, handle, desiredAccess, offset, size);
+			if (!data)
+				return {};
+			res.handle = handle;
+			res.offset = offset;
+			res.size = size;
+			res.memory = data;
+			res.isIndependent = true;
+			return res;
+		}
+
 		u8 storageIndex = 255;
 		File& file = GetFile(handle, storageIndex);
 
 		u64 alignedOffsetStart = 0;
-		MappedView res;
 
 		u8* data;
 		if (file.mappedMemory)
@@ -657,7 +702,7 @@ namespace uba
 			alignedOffsetStart = AlignUp(offset - (m_pageSize - 1), m_pageSize);
 			u64 newOffset = offset + size;
 			u64 alignedOffsetEnd = AlignUp(newOffset, m_pageSize);
-			data = MapViewOfFile(m_logger, handle, FILE_MAP_WRITE, alignedOffsetStart, alignedOffsetEnd - alignedOffsetStart);
+			data = MapViewOfFile(m_logger, handle, desiredAccess, alignedOffsetStart, alignedOffsetEnd - alignedOffsetStart);
 			if (!data)
 			{
 				m_logger.Error(TC("%s - MapView failed to map view of file for %s with size %llu and offset %llu (%s)"), file.name, hint, size, offset, LastErrorToText().data);
@@ -679,12 +724,16 @@ namespace uba
 #if PLATFORM_WINDOWS
 		const tchar* handleStr = str.data + 1;
 		const tchar* handleStrEnd = TStrchr(handleStr, '-');
-		if (!handleStrEnd)
-			return {};
+		u64 mappingOffset = 0;
+		if (handleStrEnd)
+		{
+			const tchar* mappingOffsetStr = handleStrEnd + 1;
+			mappingOffset = StringToValueBase62(mappingOffsetStr, wcslen(mappingOffsetStr));
+		}
+		else
+			handleStrEnd = handleStr + wcslen(handleStr);
 
-		FileMappingHandle h = FileMappingHandle::FromU64(StringToValue(handleStr, handleStrEnd - handleStr));
-		const tchar* mappingOffsetStr = handleStrEnd + 1;
-		u64 mappingOffset = StringToValue(mappingOffsetStr, wcslen(mappingOffsetStr));
+		FileMappingHandle h = FileMappingHandle::FromU64(StringToValueBase62(handleStr, handleStrEnd - handleStr));
 		
 		return MapView(h, mappingOffset, size, hint);
 #else
@@ -699,6 +748,13 @@ namespace uba
 
 		auto unmap = [=, this](const tchar* hint)
 			{
+				if (view.isIndependent)
+				{
+					if (!UnmapViewOfFile(m_logger, view.memory, view.size, hint))
+						m_logger.Error(TC("Failed to unmap view on address %llx (offset %llu) - %s (%s)"), u64(view.memory), view.offset, hint, LastErrorToText().data);
+					return;
+				}
+
 				u8 storageIndex = 255;
 				File& file = GetFile(view.handle, storageIndex);
 

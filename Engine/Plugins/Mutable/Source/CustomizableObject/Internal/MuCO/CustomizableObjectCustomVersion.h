@@ -194,7 +194,9 @@ struct FCustomizableObjectCustomVersion
 			
 		EnableMutableMacrosNewVersion,
 
-
+		
+		FixMaterialNodeMaterialPinIncorrectLocalization,
+		
 		// -----<new versions can be added above this line>-------------------------------------------------
 		VersionPlusOne,
 		LatestVersion = VersionPlusOne - 1

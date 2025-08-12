@@ -10,47 +10,124 @@
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
 #include "TP_VehicleAdvUI.h"
+#include "TP_VehicleAdvPawn.h"
+#include "ChaosWheeledVehicleMovementComponent.h"
+#include "Blueprint/UserWidget.h"
+#include "TP_VehicleAdv.h"
+#include "Kismet/GameplayStatics.h"
+#include "GameFramework/PlayerStart.h"
+#include "Widgets/Input/SVirtualJoystick.h"
 
 void ATimeTrialPlayerController::BeginPlay()
 {
 	Super::BeginPlay();
 
-	// create the UI widget
-	UIWidget = CreateWidget<UTimeTrialUI>(this, UIWidgetClass);
-	UIWidget->AddToViewport(0);
+	// only spawn UI on local player controllers
+	if (IsLocalPlayerController())
+	{
+		if (SVirtualJoystick::ShouldDisplayTouchInterface())
+		{
+			// spawn the mobile controls widget
+			MobileControlsWidget = CreateWidget<UUserWidget>(this, MobileControlsWidgetClass);
 
-	// spawn the UI widget and add it to the viewport
-	VehicleUI = CreateWidget<UTP_VehicleAdvUI>(this, VehicleUIClass);
-	VehicleUI->AddToViewport();
+			if (MobileControlsWidget)
+			{
+				// add the controls to the player screen
+				MobileControlsWidget->AddToPlayerScreen(0);
 
-	// subscribe to the race start delegate
-	UIWidget->OnRaceStart.AddDynamic(this, &ATimeTrialPlayerController::StartRace);
+			} else {
+
+				UE_LOG(LogTP_VehicleAdv, Error, TEXT("Could not spawn mobile controls widget."));
+
+			}
+		}
+
+		// create the UI widget
+		UIWidget = CreateWidget<UTimeTrialUI>(this, UIWidgetClass);
+
+		if (UIWidget)
+		{
+			UIWidget->AddToViewport(0);
+
+			// subscribe to the race start delegate
+			UIWidget->OnRaceStart.AddDynamic(this, &ATimeTrialPlayerController::StartRace);
+
+		} else {
+
+			UE_LOG(LogTP_VehicleAdv, Error, TEXT("Could not spawn Time Trial UI widget."));
+
+		}
+		
+
+		// spawn the UI widget and add it to the viewport
+		VehicleUI = CreateWidget<UTP_VehicleAdvUI>(this, VehicleUIClass);
+
+		if (VehicleUI)
+		{
+			VehicleUI->AddToViewport(0);
+
+		} else {
+
+			UE_LOG(LogTP_VehicleAdv, Error, TEXT("Could not spawn vehicle UI widget."));
+
+		}
+	}
+
 }
 
 void ATimeTrialPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
 
-	// get the enhanced input subsystem
-	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
+	// only add IMCs for local player controllers
+	if (IsLocalPlayerController())
 	{
-		// add the mapping context so we get controls
-		Subsystem->AddMappingContext(InputMappingContext, 0);
-
-		// optionally add the steering wheel context
-		if (bUseSteeringWheelControls && SteeringWheelInputMappingContext)
+		// Add Input Mapping Contexts
+		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
 		{
-			Subsystem->AddMappingContext(SteeringWheelInputMappingContext, 1);
+			for (UInputMappingContext* CurrentContext : DefaultMappingContexts)
+			{
+				Subsystem->AddMappingContext(CurrentContext, 0);
+			}
+
+			// only add these IMCs if we're not using mobile touch input
+			if (!SVirtualJoystick::ShouldDisplayTouchInterface())
+			{
+				for (UInputMappingContext* CurrentContext : MobileExcludedMappingContexts)
+				{
+					Subsystem->AddMappingContext(CurrentContext, 0);
+				}
+			}
 		}
 	}
 }
 
-void ATimeTrialPlayerController::OnPossess(APawn* aPawn)
+void ATimeTrialPlayerController::OnPossess(APawn* InPawn)
 {
-	Super::OnPossess(aPawn);
+	Super::OnPossess(InPawn);
 
-	// disable input on the pawn
-	aPawn->DisableInput(this);
+	// get a pointer to the controlled pawn
+	VehiclePawn = CastChecked<ATP_VehicleAdvPawn>(InPawn);
+
+	// subscribe to the pawn's OnDestroyed delegate
+	VehiclePawn->OnDestroyed.AddDynamic(this, &ATimeTrialPlayerController::OnPawnDestroyed);
+
+	// disable input on the pawn if the race hasn't started yet
+	if (!bRaceStarted)
+	{
+		VehiclePawn->DisableInput(this);
+	}	
+}
+
+void ATimeTrialPlayerController::Tick(float Delta)
+{
+	Super::Tick(Delta);
+
+	if (IsValid(VehiclePawn) && IsValid(VehicleUI))
+	{
+		VehicleUI->UpdateSpeed(VehiclePawn->GetChaosVehicleMovement()->GetForwardSpeed());
+		VehicleUI->UpdateGear(VehiclePawn->GetChaosVehicleMovement()->GetCurrentGear());
+	}
 }
 
 void ATimeTrialPlayerController::StartRace()
@@ -60,6 +137,9 @@ void ATimeTrialPlayerController::StartRace()
 	{
 		SetTargetGate(GM->GetFinishLine()->GetNextMarker());
 	}
+
+	// raise the race started flag so any respawned vehicles start with controls unlocked 
+	bRaceStarted = true;
 
 	// start the first lap
 	CurrentLap = 0;
@@ -86,4 +166,23 @@ ATimeTrialTrackGate* ATimeTrialPlayerController::GetTargetGate()
 void ATimeTrialPlayerController::SetTargetGate(ATimeTrialTrackGate* Gate)
 {
 	TargetGate = Gate;
+}
+
+void ATimeTrialPlayerController::OnPawnDestroyed(AActor* DestroyedPawn)
+{
+	// find the player start
+	TArray<AActor*> ActorList;
+	UGameplayStatics::GetAllActorsOfClass(GetWorld(), APlayerStart::StaticClass(), ActorList);
+
+	if (ActorList.Num() > 0)
+	{
+		// spawn a vehicle at the player start
+		const FTransform SpawnTransform = ActorList[0]->GetActorTransform();
+
+		if (ATP_VehicleAdvPawn* RespawnedVehicle = GetWorld()->SpawnActor<ATP_VehicleAdvPawn>(VehiclePawnClass, SpawnTransform))
+		{
+			// possess the vehicle
+			Possess(RespawnedVehicle);
+		}
+	}
 }

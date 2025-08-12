@@ -5,6 +5,8 @@
 #include "PCGData.h"
 #include "Compute/PCGDataForGPU.h"
 
+#include "RenderGraphResources.h"
+
 #include "PCGDataBinding.generated.h"
 
 class UComputeKernel;
@@ -121,6 +123,14 @@ public:
 
 	const TMap<FSourceBufferAndAttributeIndex, /*Attribute Index*/int32>& GetAttributeIdRemap() const { return AttributeIdRemap; }
 
+	using FSourceBufferAndStringKey = TPair<TRefCountPtr<FRDGPooledBuffer>, /*String Key*/int32>;
+
+	/** Map from string key value in graph to the key value for this string in the source buffer. */
+	const TMap<FSourceBufferAndStringKey, /*Graph String Key*/int32>& GetSourceBufferToGraphStringKey() const { return SourceBufferToGraphStringKey; }
+
+	/** Map from string key value in source buffer to the key value usable in this graph. */
+	const TMap<FSourceBufferAndStringKey, /*Source Buffer String Key*/int32>& GetGraphToSourceBufferStringKey() const { return GraphToSourceBufferStringKey; }
+
 	IPCGGraphExecutionSource* GetExecutionSource() const;
 
 	/** Helper to get index in input data collection of the first data item for the given kernel and input pin label. */
@@ -180,6 +190,12 @@ protected:
 
 	/** Remaps attribute IDs to avoid collisions with this compute graph's attribute IDs. */
 	TMap<FSourceBufferAndAttributeIndex, /*Attribute ID*/int32> AttributeIdRemap;
+
+	/** Map from string key value in graph to the key value for this string in the source buffer. */
+	TMap<FSourceBufferAndStringKey, /*Graph String Key*/int32> SourceBufferToGraphStringKey;
+
+	/** Map from string key value in source buffer to the key value usable in this graph. */
+	TMap<FSourceBufferAndStringKey, /*Source Buffer String Key*/int32> GraphToSourceBufferStringKey;
 
 	/** Cache of data descriptions to amortize cost of computing them at runtime. */
 	TMap</*Binding index*/int32, FPCGDataCollectionDesc> DataDescriptionCache;

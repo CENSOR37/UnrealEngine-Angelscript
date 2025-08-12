@@ -2018,6 +2018,8 @@ void FBlueprintCompileReinstancer::MoveDependentSkelToReinst(UClass* const Owner
 			if (UClass* const* NewSuper = NewSkeletonToOldSkeleton.Find(CurClass->GetSuperClass()))
 			{
 				CurClass->SetSuperStruct(*NewSuper);
+				CurClass->Bind();
+				CurClass->StaticLink(true);
 			}
 			continue;
 		}

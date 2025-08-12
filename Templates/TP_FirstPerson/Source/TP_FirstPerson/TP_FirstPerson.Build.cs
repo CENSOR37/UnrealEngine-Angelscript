@@ -17,7 +17,8 @@ public class TP_FirstPerson : ModuleRules
 			"AIModule",
 			"StateTreeModule",
 			"GameplayStateTreeModule",
-			"UMG"
+			"UMG",
+			"Slate"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });
@@ -25,8 +26,11 @@ public class TP_FirstPerson : ModuleRules
 		PublicIncludePaths.AddRange(new string[] {
 			"TP_FirstPerson",
 			"TP_FirstPerson/Variant_Horror",
+			"TP_FirstPerson/Variant_Horror/UI",
 			"TP_FirstPerson/Variant_Shooter",
-			"TP_FirstPerson/Variant_Shooter/AI"
+			"TP_FirstPerson/Variant_Shooter/AI",
+			"TP_FirstPerson/Variant_Shooter/UI",
+			"TP_FirstPerson/Variant_Shooter/Weapons"
 		});
 
 		// Uncomment if you are using Slate UI

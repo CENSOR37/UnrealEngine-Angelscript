@@ -66,6 +66,7 @@
 #include "ScopedTransaction.h"
 #include "Widgets/Colors/SColorPicker.h"
 #include "GroomComponent.h"
+#include "Dialogs/Dialogs.h"
 
 extern UNREALED_API UEditorEngine* GEditor;
 
@@ -218,11 +219,6 @@ FMetaHumanCharacterEditorToolkit::~FMetaHumanCharacterEditorToolkit()
 
 	AActor* Actor = CastChecked<AActor>(PreviewActor.GetObject());
 	Actor->Destroy();
-
-	if (UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit())
-	{
-		GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>()->RemoveObjectToEdit(MetaHumanCharacter);
-	}
 }
 
 FName FMetaHumanCharacterEditorToolkit::GetToolkitFName() const
@@ -273,6 +269,18 @@ void FMetaHumanCharacterEditorToolkit::OnClose()
 {
 	// Close any color picker opened during an edit session
 	DestroyColorPicker();
+
+	if (UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit())
+	{
+		// OnClose is called twice for the same character, so only remove if currently editing it
+		if (UMetaHumanCharacterEditorSubsystem::Get()->IsObjectAddedForEditing(MetaHumanCharacter))
+		{
+			// Deactivate the current active tool before removing object to ensure tool can commit its changes
+			GetMetaHumanCharacterEditorMode()->GetToolManager()->DeactivateTool(EToolSide::Left, EToolShutdownType::Completed);
+
+			UMetaHumanCharacterEditorSubsystem::Get()->RemoveObjectToEdit(MetaHumanCharacter);
+		}
+	}
 }
 
 void FMetaHumanCharacterEditorToolkit::RegisterTabSpawners(const TSharedRef<FTabManager>& InTabManager)
@@ -891,10 +899,11 @@ bool FMetaHumanCharacterEditorToolkit::CanAutoRigFace() const
 	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter);
 
-	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
-	check(MetaHumanCharacterSubsystem);
+	// Prevent auto-rigging if PIE is running since interchange will fail to import the DNA
+	const bool bIsRunningPIE = GEditor && GEditor->IsPlaySessionInProgress();
+	const bool bIsRigPending = UMetaHumanCharacterEditorSubsystem::Get()->GetRiggingState(MetaHumanCharacter) == EMetaHumanCharacterRigState::RigPending;
 
-	return MetaHumanCharacterSubsystem->GetRiggingState(MetaHumanCharacter) != EMetaHumanCharacterRigState::RigPending; // it is OK to re-autorig even if we are already rigged
+	return !bIsRunningPIE && !bIsRigPending;
 }
 
 
@@ -903,10 +912,33 @@ void FMetaHumanCharacterEditorToolkit::AutoRigFace(const UE::MetaHuman::ERigType
 	UMetaHumanCharacter* MetaHumanCharacter = Cast<UMetaHumanCharacterAssetEditor>(OwningAssetEditor)->GetObjectToEdit();
 	check(MetaHumanCharacter);
 	check(MetaHumanCharacter->IsCharacterValid());
-	UMetaHumanCharacterEditorSubsystem* MetaHumanCharacterSubsystem = GEditor->GetEditorSubsystem<UMetaHumanCharacterEditorSubsystem>();
-	check(MetaHumanCharacterSubsystem);
 
-	MetaHumanCharacterSubsystem->AutoRigFace(MetaHumanCharacter, InRigType);
+	if (InRigType == UE::MetaHuman::ERigType::JointsAndBlendshapes)
+	{
+		FPlatformMemoryStats MemoryStats = FPlatformMemory::GetStats();
+		constexpr uint64 GB = 1024 * 1024 * 1024;
+		if (MemoryStats.AvailableVirtual < (10 * GB))
+		{
+			const FText NotEnoughMemoryTitle = LOCTEXT("ToolkitNotEnoughMemoryDialogTitle", "Not enough memory to auto-rig with blend shapes");
+			const FText NotEnoughMemoryMessage = FText::Format(LOCTEXT("ToolkitNotEnoughMemoryDialogMessage", "Auto-rigging with blend shapes requires at least 10 GiB of free memory but only {0} is available.\n"
+																									   "If you proceed the editor might crash. Would you like to continue?"),
+															   FText::AsMemory(MemoryStats.AvailableVirtual));
+
+			FSuppressableWarningDialog::FSetupInfo SetupInfo(NotEnoughMemoryMessage, NotEnoughMemoryTitle, TEXT("MetaHumanCharacterSupressNotEnoughMemory"));
+			SetupInfo.ConfirmText = LOCTEXT("ToolkitNotEnoughMemoryDialogConfirmText", "Yes");
+			SetupInfo.CancelText = LOCTEXT("ToolkitNotEnoughMemoryDialogCancelText", "Cancel");
+
+			const FSuppressableWarningDialog NotEnoughMemoryDialog{ SetupInfo };
+
+			const FSuppressableWarningDialog::EResult Result = NotEnoughMemoryDialog.ShowModal();
+			if (Result == FSuppressableWarningDialog::EResult::Cancel)
+			{
+				return;
+			}
+		}
+	}
+
+	UMetaHumanCharacterEditorSubsystem::Get()->AutoRigFace(MetaHumanCharacter, InRigType);
 }
 
 bool FMetaHumanCharacterEditorToolkit::CanExportCombinedSkelMesh() const

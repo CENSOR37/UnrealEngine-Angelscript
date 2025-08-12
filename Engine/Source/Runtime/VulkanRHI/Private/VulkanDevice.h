@@ -278,7 +278,17 @@ public:
 
 	bool HasAsyncComputeQueue() const
 	{
-		return bAsyncComputeQueue;
+		return Queues[(int32)EVulkanQueueType::AsyncCompute] != nullptr;
+	}
+
+	bool HasTransferQueue() const
+	{
+		return Queues[(int32)EVulkanQueueType::Transfer] != nullptr;
+	}
+
+	bool HasMultipleQueues() const
+	{
+		return HasAsyncComputeQueue() || HasTransferQueue();
 	}
 
 	bool CanPresentOnComputeQueue() const
@@ -388,11 +398,6 @@ public:
 	}
 
 	bool SupportsBindless() const;
-
-	uint64 GetTimestampValidBitsMask() const
-	{
-		return TimestampValidBitsMask;
-	}
 
 	const VkComponentMapping& GetFormatComponentMapping(EPixelFormat UEFormat) const;
 
@@ -531,18 +536,6 @@ public:
 		return OptionalDeviceExtensions.HasSeparateDepthStencilLayouts && OptionalDeviceExtensions.HasKHRSynchronization2 && OptionalDeviceExtensions.HasKHRRenderPass2;
 	}
 
-#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-	VkBuffer GetCrashMarkerBuffer() const
-	{
-		return CrashMarker.Buffer;
-	}
-
-	void* GetCrashMarkerMappedPointer() const
-	{
-		return (CrashMarker.Allocation != nullptr) ? CrashMarker.Allocation->GetMappedPointer() : nullptr;
-	}
-#endif
-
 	void SetupPresentQueue(VkSurfaceKHR Surface);
 
 	const TArray<VkQueueFamilyProperties>& GetQueueFamilyProps()
@@ -644,23 +637,12 @@ private:
 	FCriticalSection BarrierEventLock;
 	TArray<VkEvent> BarrierEvents;
 
-	uint64 TimestampValidBitsMask = 0;
-
 	TStaticArray<FVulkanQueue*, (int32)EVulkanQueueType::Count> Queues;
 	FVulkanQueue* PresentQueue = nullptr;  // points to an existing queue
-	bool bAsyncComputeQueue = false;
 	bool bPresentOnComputeQueue = false;
 	TArray<uint32> ActiveQueueFamilies;
 
 	EGpuVendorId VendorId = EGpuVendorId::NotQueried;
-
-#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-	struct
-	{
-		VkBuffer Buffer = VK_NULL_HANDLE;
-		VulkanRHI::FDeviceMemoryAllocation* Allocation = nullptr;
-	} CrashMarker;
-#endif
 
 	VkComponentMapping PixelFormatComponentMapping[PF_MAX];
 

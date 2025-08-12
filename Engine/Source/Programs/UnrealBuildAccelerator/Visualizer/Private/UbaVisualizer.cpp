@@ -1803,7 +1803,7 @@ namespace uba
 							}
 							else
 							{
-								stop = playTime;
+								//stop = playTime;
 								brush = m_processBrushes[0].inProgress;
 							}
 
@@ -2754,7 +2754,7 @@ namespace uba
 						if (file.start < playTime)
 							time = playTime - file.start;
 
-						if ((((u8*)&file.key)[19] & 4) != 0)
+						if ((((u8*)&file.key)[19] & IsProxyMask) != 0)
 							drawText(L"%s (proxy) %s", file.hint.c_str(), TimeToText(time, true).str);
 						else if (file.size == 0)
 							drawText(L"%s (calc) %s", file.hint.c_str(), TimeToText(time, true).str);
@@ -3662,6 +3662,10 @@ namespace uba
 		}
 		case WM_TIMER:
 		{
+			if (m_handlingTimer) // This is to prevent hangs caused by message boxes from asserts
+				break;
+			m_handlingTimer = true;
+
 			bool changed = false;
 			if (!m_paused)
 			{
@@ -3702,6 +3706,8 @@ namespace uba
 				if (!m_traceView.finished)
 					SetTimer(m_hwnd, 0, waitTime, NULL);
 			}
+
+			m_handlingTimer = false;
 			break;
 		}
 		case WM_MOUSEWHEEL:

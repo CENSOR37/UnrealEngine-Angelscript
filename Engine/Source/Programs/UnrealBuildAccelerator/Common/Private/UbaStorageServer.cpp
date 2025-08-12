@@ -17,6 +17,7 @@ namespace uba
 		const ConfigTable& table = *tablePtr;
 		table.GetValueAsBool(writeReceivedCasFilesToDisk, TC("WriteReceivedCasFilesToDisk"));
 		table.GetValueAsBool(allowHintAsFallback, TC("AllowHintAsFallback"));
+		table.GetValueAsBool(createIndependentMappings, TC("CreateIndependentMappings"));
 	}
 
 	StorageServer::StorageServer(const StorageServerCreateInfo& info)
@@ -26,6 +27,7 @@ namespace uba
 		m_zone = info.zone;
 		m_allowHintAsFallback = info.allowHintAsFallback;
 		m_writeReceivedCasFilesToDisk = info.writeReceivedCasFilesToDisk;
+		m_createIndependentMappings = info.createIndependentMappings;
 
 		if (!CreateGuid(m_uid))
 			UBA_ASSERT(false);
@@ -91,8 +93,10 @@ namespace uba
 		out.size = InvalidValue;
 
 		CasKey actualKey = casKey;
-		//if (m_storeCompressed)
-		//	actualKey = AsCompressed(casKey, true);
+
+		// This must be true because code handling storing files from remotes does not have decompression support
+		// .. causing mix of compressed and non-compressed cas files with too many permutations
+		UBA_ASSERT(m_storeCompressed);
 
 		SCOPED_FUTEX(m_waitEntriesLock, waitLock);
 		WaitEntry& waitEntry = m_waitEntries[actualKey];
@@ -119,7 +123,7 @@ namespace uba
 			u64 waitedMs = TimeToMs(waited);
 			if (waitedMs > 500)
 			{
-				if (!m_server.IsConnected(clientId))
+				if (!m_server.IsConnectedSlow(clientId))
 					return m_logger.Info(TC("Client with id %u disconnected while waiting for cas %s (%s)"), clientId, CasKeyString(casKey).str, hint).ToFalse();
 				if (waitedMs > 4 * 60 * 1000) // 4 minutes timeout
 					return m_logger.Info(TC("Timed out waiting %s for cas %s to be transferred from remote to storage (%s)"), TimeToText(waited).str, CasKeyString(casKey).str, hint).ToFalse();
@@ -148,13 +152,13 @@ namespace uba
 					}, 1, TC("ActiveFetchRelease"));
 			}
 			else
-				server.m_casDataBuffer.UnmapView(mappedView, TC("OnDisconnected"));
+				server.m_casDataBuffer.UnmapView(mappedView, reason);
 		}
 		else
 		{
 			if (!memoryBegin)
 				server.m_logger.Warning(TC("This should not happen. It means there is a race between a fetch and a disconnect. Report to honk (%s)"), reason);
-			server.m_bufferSlots.Push(memoryBegin);
+			server.m_bufferSlots.Push((u8*)memoryBegin);
 			memoryBegin = nullptr;
 		}
 
@@ -203,6 +207,8 @@ namespace uba
 				}
 
 				m_casDataBuffer.UnmapView(store.mappedView, TC("OnDisconnected"));
+				if (store.mappedView.isIndependent)
+					CloseFileMapping(m_logger, store.mappedView.handle, TC("StoreDone"));
 				it = m_activeStores.erase(it);
 			}
 		}
@@ -546,8 +552,8 @@ namespace uba
 							m_logger.Error(TC("Failed to close file %s (%s)"), casFile.data, LastErrorToText().data);
 					});
 				u64 fileSize = 0;
-				u8* memoryBegin = nullptr;
-				u8* memoryPos = nullptr;
+				const u8* memoryBegin = nullptr;
+				const u8* memoryPos = nullptr;
 				bool ownsMapping = false;
 
 				MappedView mappedView;
@@ -571,7 +577,7 @@ namespace uba
 				bool useFileMapping = casEntry->mappingHandle.IsValid();
 				if (useFileMapping)
 				{
-					mappedView = m_casDataBuffer.MapView(casEntry->mappingHandle, casEntry->mappingOffset, casEntry->mappingSize, CasKeyString(casKey).str);
+					mappedView = m_casDataBuffer.MapView(casEntry->mappingHandle, casEntry->mappingOffset, casEntry->mappingSize, CasKeyString(casKey).str, casEntry->mappingIsIndependent);
 					memoryBegin = mappedView.memory;
 					fileSize = casEntry->mappingSize;
 					if (!memoryBegin)
@@ -644,10 +650,11 @@ namespace uba
 				}
 				else
 				{
-					memoryBegin = m_bufferSlots.Pop();
+					u8* buffer = m_bufferSlots.Pop();;
+					memoryBegin = buffer;
 					memoryPos = memoryBegin;
 					u32 toRead = u32(Min(left, BufferSlotSize));
- 					if (!ReadFile(m_logger, casFile.data, readFileHandle, memoryBegin, toRead))
+ 					if (!ReadFile(m_logger, casFile.data, readFileHandle, buffer, toRead))
 					{
 						UBA_ASSERT(false); // Implement
 						return m_logger.Error(TC("Failed to read file %s (%s) (2)"), casFile.data, LastErrorToText().data);;
@@ -811,7 +818,7 @@ namespace uba
 
 				{
 					// Check if there is a deferred creation of this file, if there is we can just as well just use the local file
-					SCOPED_WRITE_LOCK(m_deferredCasCreationLookupLock, deferredLock);
+					SCOPED_FUTEX(m_deferredCasCreationLookupLock, deferredLock);
 					auto findIt = m_deferredCasCreationLookup.find(casKey);
 					if (findIt != m_deferredCasCreationLookup.end())
 					{
@@ -897,7 +904,7 @@ namespace uba
 				}
 				else
 				{
-					mappedView = m_casDataBuffer.AllocAndMapView(MappedView_Transient, fileSize, 1, CasKeyString(casKey).str);
+					mappedView = m_casDataBuffer.AllocAndMapView(MappedView_Transient, fileSize, 1, CasKeyString(casKey).str, false, m_createIndependentMappings);
 					if (!mappedView.memory)
 					{
 						casEntry.verified = false;
@@ -980,6 +987,7 @@ namespace uba
 						casEntry.mappingHandle = activeStore.mappedView.handle;
 						casEntry.mappingOffset = activeStore.mappedView.offset;
 						casEntry.mappingSize = totalWritten;
+						casEntry.mappingIsIndependent = activeStore.mappedView.isIndependent;
 						casEntry.exists = true;
 						casEntry.beingWritten = false;
 					}
