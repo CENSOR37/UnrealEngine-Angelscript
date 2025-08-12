@@ -137,10 +137,11 @@ namespace UE::Chaos::OutfitAsset::Private
 		const FName BoneName = InSkeleton.GetBoneName(BoneIndex);
 		const int32 ParentBoneIndex = InSkeleton.GetParentIndex(BoneIndex);
 		const int32 ExistingBoneIndex = InOutSkeleton.FindBoneIndex(BoneName);
-		if (ExistingBoneIndex != INDEX_NONE)  // Already exists, update bone map
+		if (ExistingBoneIndex != INDEX_NONE ||  // Already exists or
+			ParentBoneIndex == INDEX_NONE)      // it is the root bone, update the bone map
 		{
 			// Check if the parents matches
-			const int32 ExistingParentBoneIndex = InOutSkeleton.GetParentIndex(ExistingBoneIndex);
+			const int32 ExistingParentBoneIndex = (ExistingBoneIndex != INDEX_NONE) ? InOutSkeleton.GetParentIndex(ExistingBoneIndex) : INDEX_NONE;
 			if (!ensureMsgf((ParentBoneIndex == INDEX_NONE && ExistingParentBoneIndex == INDEX_NONE) ||
 				(InSkeleton.GetBoneName(ParentBoneIndex) == InOutSkeleton.GetBoneName(ExistingParentBoneIndex)),
 				TEXT("Bone parent must match")))
@@ -205,7 +206,7 @@ namespace UE::Chaos::OutfitAsset::Private
 		{
 			const FString IndentedName = IndentString + MeshBoneInfos[ChildIndex].Name.ToString();
 
-			UE_LOG(LogChaosOutfitAsset, Verbose, TEXT("%d - %s"), ChildIndex, *IndentedName);
+			UE_LOG(LogChaosOutfitAsset, VeryVerbose, TEXT("%d - %s"), ChildIndex, *IndentedName);
 			
 			LogHierachy(MeshBoneInfos, ChildIndex, Indent + 1);
 		}
@@ -244,14 +245,14 @@ namespace UE::Chaos::OutfitAsset::Private
 			BonesToProcess[BoneIndex] = false;
 		}
 
-		UE_LOG(LogChaosOutfitAsset, Verbose, TEXT("------- Outfit Reference Skseleton Merging --------"));
+		UE_LOG(LogChaosOutfitAsset, VeryVerbose, TEXT("------- Outfit Reference Skseleton Merging --------"));
 		LogHierachy(InOutSkeleton.GetRefBoneInfo());
-		UE_LOG(LogChaosOutfitAsset, Verbose, TEXT("---------------------------------------------------"));
+		UE_LOG(LogChaosOutfitAsset, VeryVerbose, TEXT("---------------------------------------------------"));
 		for (int32 Index = 0; Index < OutBoneMap.Num(); ++Index)
 		{
-			UE_LOG(LogChaosOutfitAsset, Verbose, TEXT("%d -> %d"), Index, OutBoneMap[Index]);
+			UE_LOG(LogChaosOutfitAsset, VeryVerbose, TEXT("%d -> %d"), Index, OutBoneMap[Index]);
 		}
-		UE_LOG(LogChaosOutfitAsset, Verbose, TEXT("---------------------------------------------------"));
+		UE_LOG(LogChaosOutfitAsset, VeryVerbose, TEXT("---------------------------------------------------"));
 	}
 
 	static TArray<uint32> GetIndices(const FMultiSizeIndexContainer& MultiSizeIndexContainer, int32 VertexOffset = 0)
@@ -405,8 +406,9 @@ namespace UE::Chaos::OutfitAsset::Private
 		int32 NumMappingData = 0;
 		for (const FSkelMeshRenderSection& RenderSection : RenderSections)
 		{
-			// TODO: Fix ClothMappings
-			//if (!AssetGuids || AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
+			if (!AssetGuids ||
+				!RenderSection.ClothingData.AssetGuid.IsValid() ||
+				AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
 			{
 				for (const TArray<FMeshToMeshVertData>& ClothMappingDataLOD : RenderSection.ClothMappingDataLODs)
 				{
@@ -417,8 +419,9 @@ namespace UE::Chaos::OutfitAsset::Private
 		MappingData.Reserve(NumMappingData);
 		for (const FSkelMeshRenderSection& RenderSection : RenderSections)
 		{
-			// TODO: Fix ClothMappings
-			//if (!AssetGuids || AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
+			if (!AssetGuids ||
+				!RenderSection.ClothingData.AssetGuid.IsValid() ||
+				AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
 			{
 				for (const TArray<FMeshToMeshVertData>& ClothMappingDataLOD : RenderSection.ClothMappingDataLODs)
 				{
@@ -438,7 +441,9 @@ namespace UE::Chaos::OutfitAsset::Private
 		int32 NumRenderSections = 0;
 		for (const FSkelMeshRenderSection& RenderSection : RenderSections)
 		{
-			if (!AssetGuids || AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
+			if (!AssetGuids ||
+				!RenderSection.ClothingData.AssetGuid.IsValid() ||
+				AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
 			{
 				++NumRenderSections;
 			}
@@ -456,7 +461,9 @@ namespace UE::Chaos::OutfitAsset::Private
 			for (int32 SectionIndex = 0; SectionIndex < RenderSections.Num(); ++SectionIndex)
 			{
 				const FSkelMeshRenderSection& RenderSection = RenderSections[SectionIndex];
-				if (!AssetGuids || AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
+				if (!AssetGuids ||
+					!RenderSection.ClothingData.AssetGuid.IsValid() ||
+					AssetGuids->Find(RenderSection.ClothingData.AssetGuid) != INDEX_NONE)
 				{
 					FClothBufferIndexMapping& ClothBufferIndexMapping = ClothBufferIndexMappings.Add_GetRef(ClothVertexBuffer.GetClothIndexMapping()[SectionIndex]);
 					ClothBufferIndexMapping.BaseVertexIndex += VertexOffset;
@@ -1194,7 +1201,7 @@ void UChaosOutfit::Merge(
 
 	// Merge materials
 	const int32 MaterialOffset = OutMaterials.Num();
-	OutMaterials.Append(InMaterials);
+	OutMaterials.Append(InMaterials);  // TODO: Merge duplicate material slots. But when doing so, don't forget to consider and update the fix up code in GetOutiftClothCollectionsNode.cpp.
 
 	// Merge render data, only for existing LODs
 	// Note: This does not create LODs for the added sections when they are missing

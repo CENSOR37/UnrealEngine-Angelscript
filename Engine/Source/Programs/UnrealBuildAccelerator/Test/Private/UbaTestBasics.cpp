@@ -23,6 +23,27 @@ namespace uba
 {
 	bool GetCpuTime(u64& outTotalTime, u64& outIdleTime);
 
+	bool TestEncodings(LoggerWithWriter& logger, const StringBufferBase& rootDir)
+	{
+		StringBuffer<> buf;
+
+		u64 v = 0;
+		buf.Clear().AppendBase62(v);
+		if (v != StringToValueBase62(buf.data, buf.count))
+			return false;
+
+		v = 5473789457;
+		buf.Clear().AppendBase62(v);
+		if (v != StringToValueBase62(buf.data, buf.count))
+			return false;
+
+		v = ~u64(0);
+		buf.Clear().AppendBase62(v);
+		if (v != StringToValueBase62(buf.data, buf.count))
+			return false;
+		return true;
+	}
+
 	bool TestTime(LoggerWithWriter& logger, const StringBufferBase& rootDir)
 	{
 #if 0
@@ -305,11 +326,13 @@ namespace uba
 		FileAccessor fileHandle(logger, testFileName.data);
 		if (!fileHandle.CreateWrite(false, DefaultAttributes() | FILE_FLAG_OVERLAPPED, left))
 			return logger.Error(TC("Failed to create file for write"));
-		u8 buffer[512*1024];
+
+		constexpr u64 oddSize = 277872ull;
+		u8 buffer[oddSize];
 
 		while (left)
 		{
-			u64 toWrite = Min(left, 277872ull);
+			u64 toWrite = Min(left, oddSize);
 			if (!fileHandle.Write(buffer, toWrite))
 				return logger.Error(TC("Failed to create file for write"));
 			left -= toWrite;

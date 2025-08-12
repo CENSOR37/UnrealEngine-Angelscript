@@ -2039,7 +2039,6 @@ void FPrimitiveSceneInfo::UpdateCachedRaytracingData(FScene* Scene, const TArray
 			// should have been marked dirty by calling UpdateCachedRayTracingState on the scene before
 			// scene info is being updated here
 			check(SceneInfo->bCachedRaytracingDataDirty);
-			SceneInfo->RemoveCachedRayTracingPrimitives();
 		}
 
 		CacheRayTracingPrimitives(Scene, SceneInfos);

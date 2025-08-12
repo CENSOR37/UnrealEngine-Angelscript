@@ -1282,9 +1282,14 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 #if WITH_RHI_BREADCRUMBS
 	void FVulkanCommandListContext::RHIBeginBreadcrumbGPU(FRHIBreadcrumbNode* Breadcrumb)
 	{
+		if (UE::RHI::UseGPUCrashBreadcrumbs() && Queue.GetDiagnosticBuffer())
+		{
+			Queue.GetDiagnosticBuffer()->WriteMarkerIn(GetCommandBuffer(), Breadcrumb);
+		}
+
 		const TCHAR* NameStr = nullptr;
 		FRHIBreadcrumb::FBuffer Buffer;
-		auto GetNameStr = [&]()
+		auto GetNameStr = [&NameStr, &Buffer, Breadcrumb]()
 		{
 			if (!NameStr)
 			{
@@ -1335,12 +1340,6 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 #else
 		if (IsImmediate())
 		{
-		#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-			if (GpuProfiler.bTrackingGPUCrashData)
-			{
-				GpuProfiler.PushMarkerForCrash(GetActiveCmdBuffer(), Device.GetCrashMarkerBuffer(), GetNameStr());
-			}
-		#endif
 			if (GpuProfiler.IsProfilingGPU())
 			{
 				GpuProfiler.PushEvent(GetNameStr(), Color);
@@ -1369,13 +1368,6 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 			{
 				GpuProfiler.PopEvent();
 			}
-
-		#if VULKAN_SUPPORTS_GPU_CRASH_DUMPS
-			if (GpuProfiler.bTrackingGPUCrashData)
-			{
-				GpuProfiler.PopMarkerForCrash(GetActiveCmdBuffer(), Device.GetCrashMarkerBuffer());
-			}
-		#endif
 		}
 #endif // RHI_NEW_GPU_PROFILER
 
@@ -1394,6 +1386,11 @@ void FVulkanCommandListContext::RHIEndDrawingViewport(FRHIViewport* ViewportRHI,
 				CmdEndLabel(GetCommandBuffer().GetHandle());
 			}
 		#endif
+		}
+
+		if (UE::RHI::UseGPUCrashBreadcrumbs() && Queue.GetDiagnosticBuffer())
+		{
+			Queue.GetDiagnosticBuffer()->WriteMarkerOut(GetCommandBuffer(), Breadcrumb);
 		}
 	}
 #endif // WITH_RHI_BREADCRUMBS
@@ -1694,7 +1691,9 @@ void* FVulkanDynamicRHI::RHIGetNativeGraphicsQueue()
 
 void* FVulkanDynamicRHI::RHIGetNativeComputeQueue()
 {
-	return (void*)Device->GetComputeQueue()->GetHandle();
+	return Device->HasAsyncComputeQueue() ? 
+		(void*)Device->GetComputeQueue()->GetHandle() :
+		(void*)Device->GetGraphicsQueue()->GetHandle();
 }
 
 void* FVulkanDynamicRHI::RHIGetNativeInstance()
@@ -2142,7 +2141,7 @@ IRHITransientResourceAllocator* FVulkanDynamicRHI::RHICreateTransientResourceAll
 
 uint32 FVulkanDynamicRHI::GetPrecachePSOHashVersion()
 {
-	static const uint32 PrecacheHashVersion = 3;
+	static const uint32 PrecacheHashVersion = 4;
 	return PrecacheHashVersion;
 }
 
@@ -2214,7 +2213,11 @@ uint64 FVulkanDynamicRHI::RHIComputeStatePrecachePSOHash(const FGraphicsPipeline
 	HashKey.DrawShadingRate = Initializer.ShadingRate;
 	HashKey.PrimitiveType = Initializer.PrimitiveType;
 	HashKey.bDepthBounds = Initializer.bDepthBounds;
-	HashKey.bAllowVariableRateShading = Initializer.bAllowVariableRateShading;
+
+	// For hotfix 5.6.1, bAllowVariableRateShading is ignored for precaching hashes because it is not reflected in Pipeline File Cache entries
+	// This previously led cache reads for PSOs with bAllowVariableRateShading=false to be directed to the wrong chunk in the Vulkan Chunked Pipeline Cache and miss
+	// This fix will still result in a miss for drivers where toggling bAllowVariableRateShading requires a PSO recompile
+	HashKey.bAllowVariableRateShading = true;
 
 	uint64 PrecachePSOHash = CityHash64((const char*)&HashKey, sizeof(FHashKey));
 

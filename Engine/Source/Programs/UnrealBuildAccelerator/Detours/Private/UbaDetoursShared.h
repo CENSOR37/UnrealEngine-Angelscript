@@ -28,6 +28,7 @@ namespace uba
 	bool IsVfsEnabled();
 	bool DevirtualizePath(StringBufferBase& path);
 	bool VirtualizePath(StringBufferBase& path);
+	void LogHeader(StringView cmdLine);
 	void LogVfsInfo();
 
 	#if UBA_DEBUG_LOG_ENABLED
@@ -53,6 +54,7 @@ namespace uba
 
 	extern StringBuffer<512>& g_virtualApplication;
 	extern StringBuffer<512>& g_virtualApplicationDir;
+	extern StringBuffer<256>& g_exeDir;
 	extern StringBuffer<256>& g_logName;
 
 	extern StringBuffer<512>& g_virtualWorkingDir;
@@ -92,6 +94,7 @@ namespace uba
 	inline constexpr bool g_allowFindFileDetour = true;
 	inline constexpr bool g_allowListDirectoryHandle = true;
 
+	extern u32 g_processId;
 	extern u32 g_rulesIndex;
 	extern ApplicationRules* g_rules;
 	extern bool g_runningRemote;
@@ -121,13 +124,12 @@ namespace uba
 		u32 lastError;
 	};
 
-	inline bool KeepInMemory(const StringView& fileName, bool isWrite) { return g_allowKeepFilesInMemory && g_rules->KeepInMemory(fileName, g_systemTemp.data, g_runningRemote, isWrite); }
 	bool CouldBeCompressedFile(const StringView& fileName);
 
 	void Shared_WriteConsole(const char* chars, u32 charCount, bool isError);
 	void Shared_WriteConsole(const wchar_t* chars, u32 charCount, bool isError);
 
-	const tchar* Shared_GetFileAttributes(FileAttributes& outAttr, const tchar* fileName, bool checkIfDir = false);
+	const tchar* Shared_GetFileAttributes(FileAttributes& outAttr, StringView fileName, bool checkIfDir = false);
 
 	void InitSharedVariables();
 
@@ -138,6 +140,12 @@ namespace uba
 		DEBUG_LOG(TC("RPC_MESSAGE %s"), TC(#messageName)); \
 		TimerScope ts(g_stats.timerName); \
 		SCOPED_WRITE_LOCK(g_communicationLock, pcs); \
+		BinaryWriter writer; \
+		writer.WriteByte(MessageType_##messageName);
+
+	#define RPC_MESSAGE_NO_LOCK(messageName, timerName) \
+		DEBUG_LOG(TC("RPC_MESSAGE %s"), TC(#messageName)); \
+		TimerScope ts(g_stats.timerName); \
 		BinaryWriter writer; \
 		writer.WriteByte(MessageType_##messageName);
 }

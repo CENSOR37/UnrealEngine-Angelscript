@@ -106,12 +106,14 @@ namespace uba
 	}
 
 #if UBA_CRYPTO_TYPE == 1
-	bool BCryptEncryptDecrypt(Logger& logger, bool encrypt, CryptoKey key, u8* data, u32 size)
+	bool BCryptEncryptDecrypt(Logger& logger, bool encrypt, CryptoKey key, u8* data, u32 size, Guid& inOutInitVector)
 	{
 		u8 objectBuffer[1024];
 		u32 objectBufferLen = sizeof(objectBuffer);
 
 		u32 alignedSize = (size / kAesBytes128) * kAesBytes128;
+		u32 overflow = size - alignedSize;
+
 		BCRYPT_KEY_HANDLE newKey;
 		NTSTATUS res = BCryptDuplicateKey((BCRYPT_KEY_HANDLE)key, &newKey, objectBuffer, objectBufferLen, 0);
 		if (!BCRYPT_SUCCESS(res))
@@ -121,12 +123,20 @@ namespace uba
 		}
 		auto g = MakeGuard([&]() { BCryptDestroyKey(newKey); });
 
-		u8* initVector = nullptr;
-		u32 initVectorSize = 0;
 		ULONG cipherTextLength = 0;
-		res = encrypt ?
-			BCryptEncrypt(newKey, data, alignedSize, NULL, initVector, initVectorSize, data, alignedSize, &cipherTextLength, 0) :
-			BCryptDecrypt(newKey, data, alignedSize, NULL, initVector, initVectorSize, data, alignedSize, &cipherTextLength, 0);
+
+		if (encrypt)
+		{
+			for (u32 i=0; i!=overflow; ++i)
+				data[alignedSize + i] ^= data[i]; 
+			res = BCryptEncrypt(newKey, data, alignedSize, NULL, (u8*)&inOutInitVector, kAesBytes128, data, alignedSize, &cipherTextLength, 0);
+		}
+		else
+		{
+			res = BCryptDecrypt(newKey, data, alignedSize, NULL, (u8*)&inOutInitVector, kAesBytes128, data, alignedSize, &cipherTextLength, 0);
+			for (u32 i=0; i!=overflow; ++i)
+				data[alignedSize + i] ^= data[i]; 
+		}
 
 		if (!BCRYPT_SUCCESS(res))
 		{
@@ -141,43 +151,57 @@ namespace uba
 		return true;
 	}
 #elif UBA_CRYPTO_TYPE == 2
-	bool OpenSslEncryptDecrypt(CryptoKey key, u8* data, u32 size, int enc)
+	bool OpenSslEncryptDecrypt(CryptoKey key, u8* data, u32 size, bool enc, Guid& inOutInitVector)
 	{
 		auto& keyData = *(KeyData*)uintptr_t(key);
-		u8 iv[AES_BLOCK_SIZE];
-		memcpy(iv, (u8*)uintptr_t(key), AES_BLOCK_SIZE);
+ 
+		u32 alignedSize = (size / kAesBytes128) * kAesBytes128;
+		u32 overflow = size - alignedSize;
 
-		u32 alignedSize = size & 0xfffffff0;
-		if (alignedSize)
-			AES_cbc_encrypt(data, data, alignedSize, &(enc ? keyData.encryptKey : keyData.decryptKey), iv, enc);
-
-		u8* data2 = data + alignedSize;
-		for (u32 i=0, left=u32(size-alignedSize);i!=left; ++i)
-			data2[i] = data2[i] ^ iv[i];
+		if (enc)
+		{
+			for (u32 i=0; i!=overflow; ++i)
+				data[alignedSize + i] ^= data[i]; 
+			AES_cbc_encrypt(data, data, alignedSize, &keyData.encryptKey, (u8*)&inOutInitVector, AES_ENCRYPT);
+		}
+		else
+		{
+			AES_cbc_encrypt(data, data, alignedSize, &keyData.decryptKey, (u8*)&inOutInitVector, AES_DECRYPT);
+			for (u32 i=0; i!=overflow; ++i)
+				data[alignedSize + i] ^= data[i]; 
+		}
 		return true;
 	}
 #endif
 
-	bool Crypto::Encrypt(Logger& logger, CryptoKey key, u8* data, u32 size)
+	bool EncryptDecrypt(Logger& logger, CryptoKey key, u8* data, u32 size, Guid& inOutInitVector, bool enc)
 	{
+		// We don't fully encrypt data smaller than 16 bytes. There are a few messages that are harmless that does not need to be encrypted since they contain nothing of value
+		if (size < kAesBytes128)
+		{
+			// This is just here to make unit tests happy.. no special security. Using init vector here will probably reduce security since it would be possible to reverse engineer part of init vector
+			for (u32 i=0; i!=size; ++i)
+				data[i] ^= 5381;//initVector.data1;
+			return true;
+		}
+
 #if UBA_CRYPTO_TYPE == 1
-		return BCryptEncryptDecrypt(logger, true, key, data, size);
+		return BCryptEncryptDecrypt(logger, enc, key, data, size, inOutInitVector);
 #elif UBA_CRYPTO_TYPE == 2
-		return OpenSslEncryptDecrypt(key, data, size, AES_ENCRYPT);
+		return OpenSslEncryptDecrypt(key, data, size, enc, inOutInitVector);
 #else
 		return false;
 #endif
 	}
 
-	bool Crypto::Decrypt(Logger& logger, CryptoKey key, u8* data, u32 size)
+	bool Crypto::Encrypt(Logger& logger, CryptoKey key, u8* data, u32 size, Guid& inOutInitVector)
 	{
-#if UBA_CRYPTO_TYPE == 1
-		return BCryptEncryptDecrypt(logger, false, key, data, size);
-#elif UBA_CRYPTO_TYPE == 2
-		return OpenSslEncryptDecrypt(key, data, size, AES_DECRYPT);
-#else
-		return false;
-#endif
+		return EncryptDecrypt(logger, key, data, size, inOutInitVector, true);
+	}
+
+	bool Crypto::Decrypt(Logger& logger, CryptoKey key, u8* data, u32 size, Guid& inOutInitVector)
+	{
+		return EncryptDecrypt(logger, key, data, size, inOutInitVector, false);
 	}
 	
 	bool CryptoFromString(u8* out, u32 outSize, const tchar* str)
@@ -188,5 +212,4 @@ namespace uba
 		((u64*)out)[1] = StringToValue(str + 16, 16);
 		return true;
 	}
-
 }

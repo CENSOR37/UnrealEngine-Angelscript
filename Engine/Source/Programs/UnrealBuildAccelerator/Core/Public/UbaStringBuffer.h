@@ -35,6 +35,7 @@ namespace uba
 		StringBufferBase& AppendDir(const tchar* dir);
 		StringBufferBase& AppendFileName(const tchar* str);
 		StringBufferBase& AppendHex(u64 v);
+		StringBufferBase& AppendBase62(u64 v);
 		StringBufferBase& AppendValue(u64 v);
 		StringBufferBase& Append(const tchar* format, va_list& args);
 		StringBufferBase& Prepend(const StringView& view, u32 overwriteCount = 0);
@@ -73,6 +74,7 @@ namespace uba
 		bool Parse(u64& out) const;
 		bool Parse(u32& out, u64 offset = 0) const;
 		bool Parse(u16& out, u64 offset = 0) const;
+		bool Parse(bool& out) const;
 		bool Parse(float& out) const;
 		bool Parse(TString& out, u64 offset = 0) const;
 		bool Parse(StringBufferBase& out, u64 offset = 0) const;

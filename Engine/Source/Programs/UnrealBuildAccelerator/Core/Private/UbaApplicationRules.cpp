@@ -60,11 +60,11 @@ namespace uba
 				return 1024 * 1024 * 1024;
 			return Super::FileTypeMaxSize(file, isSystemOrTempFile);
 		}
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			return fileName.Contains(TCV("vctip_")) || Super::IsThrowAway(fileName, isRunningRemote);
 		}
-		virtual bool KeepInMemory(const StringView& fileName, const tchar* systemTemp, bool isRunningRemote, bool isWrite) const override
+		virtual bool KeepInMemory(StringView fileName, StringView systemTemp, bool isRunningRemote, bool isWrite) const override
 		{
 			if (fileName.Contains(TCV("\\vctip_")))
 				return true;
@@ -82,7 +82,7 @@ namespace uba
 	class ApplicationRulesClExe : public ApplicationRulesVC
 	{
 	public:
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".obj"))
 				|| fileName.EndsWith(TCV(".dep.json"))
@@ -90,6 +90,8 @@ namespace uba
 				|| fileName.EndsWith(TCV(".pch"))
 				|| fileName.EndsWith(TCV(".ifc"))
 				|| fileName.EndsWith(TCV(".rc2.res")) // Not really an obj file.. 
+
+				|| fileName.Contains(TCV("\\_cl_")); // This file is needed when cl.exe spawns link.exe
 				;
 		}
 
@@ -107,16 +109,6 @@ namespace uba
 				|| fileName.EndsWith(TCV(".sarif"))
 				|| fileName.EndsWith(TCV(".exe"))
 				|| fileName.EndsWith(TCV(".dll"));
-		}
-
-		virtual bool NeedsSharedMemory(const tchar* file) const override
-		{
-			return Contains(file, TC("\\_cl_")); // This file is needed when cl.exe spawns link.exe
-		}
-
-		virtual bool IsCacheable() const override
-		{
-			return true;
 		}
 
 		virtual bool ShouldExtractSymbols(const StringView& fileName) const override
@@ -145,17 +137,22 @@ namespace uba
 	{
 		using Super = ApplicationRulesVC;
 	public:
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".lib"))
 				|| fileName.EndsWith(TCV(".exp"))
 				|| fileName.EndsWith(TCV(".pdb"))
 				|| fileName.EndsWith(TCV(".dll"))
 				|| fileName.EndsWith(TCV(".exe"))
-				|| fileName.EndsWith(TCV(".rc2.res")); // Not really an obj file.. 
+				|| fileName.EndsWith(TCV(".rc2.res")) // Not really an obj file.. 
+
+				// temp files
+				|| fileName.Contains(TCV("lnk{")) // This file is shared from link.exe to mt.exe and rc.exe so we need to put it shared memory
+			 	|| fileName.Contains(TCV("\\_cl_")) // When link.exe is spawned by cl.exe we might use this which is in shared memory
+			 	|| fileName.EndsWith(TCV(".manifest")); // lld-link.exe is using a different name for files shared with child processes
 		}
 
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			return fileName.Contains(TCV(".sup.")); // .sup.lib/exp are throw-away files that we don't want created
 		}
@@ -163,12 +160,6 @@ namespace uba
 		virtual bool CanExist(const tchar* file) const override
 		{
 			return Contains(file, TC("vctip.exe")) == false; // This is hacky but we don't want to start vctip.exe
-		}
-		virtual bool NeedsSharedMemory(const tchar* file) const override
-		{
-			return Contains(file, TC("lnk{")) // This file is shared from link.exe to mt.exe and rc.exe so we need to put it shared memory
-			 	|| Contains(file, TC("\\_cl_")) // When link.exe is spawned by cl.exe we might use this which is in shared memory
-			 	|| ToView(file).EndsWith(TCV(".manifest")); // lld-link.exe is using a different name for files shared with child processes
 		}
 
 		virtual u64 FileTypeMaxSize(const StringView& file, bool isSystemOrTempFile) const override
@@ -205,11 +196,6 @@ namespace uba
 				|| fileName.EndsWith(TCV(".dll"));
 		}
 
-		virtual bool IsCacheable() const override
-		{
-			return true;
-		}
-
 		virtual bool CanDependOnCompressedFiles() override
 		{
 			return true; // Yes, .obj files
@@ -243,11 +229,6 @@ namespace uba
 	{
 		using Super = ApplicationRulesVcLink;
 
-		virtual bool KeepInMemory(const StringView& fileName, const tchar* systemTemp, bool isRunningRemote, bool isWrite) const override
-		{
-			return fileName.EndsWith(TCV(".manifest")) && fileName.Contains(systemTemp);
-		}
-
 		virtual u64 FileTypeMaxSize(const StringView& file, bool isSystemOrTempFile) const override
 		{
 			if (file.Contains(TCV(".pdb.tmp")))
@@ -255,12 +236,14 @@ namespace uba
 			return ApplicationRulesVcLink::FileTypeMaxSize(file, isSystemOrTempFile);
 		}
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return false//Super::IsOutputFile(fileName)
 				|| fileName.Contains(TCV(".exe.tmp"))
 				|| fileName.Contains(TCV(".dll.tmp"))
-				|| fileName.Contains(TCV(".pdb.tmp"));
+				|| fileName.Contains(TCV(".pdb.tmp"))
+				|| (fileName.EndsWith(TCV(".manifest")) && fileName.Contains(systemTemp)) // Used between lld-link.exe and mt.exe (test compiling AutoRTFMEngineTests)
+				;
 		}
 	};
 
@@ -275,7 +258,7 @@ namespace uba
 			return ApplicationRulesVcLink::FileTypeMaxSize(file, isSystemOrTempFile);
 		}
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return false//Super::IsOutputFile(fileName)
 				|| fileName.EndsWith(TCV(".exe"))
@@ -319,7 +302,7 @@ namespace uba
 			return true;
 		}
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".c.d"))
 				|| fileName.EndsWith(TCV(".h.d"))
@@ -346,16 +329,6 @@ namespace uba
 			return fileName.EndsWith(TCV(".d"));
 		}
 
-		virtual bool AllowMiMalloc() const override
-		{
-			return true;
-		}
-
-		virtual bool IsCacheable() const override
-		{
-			return true;
-		}
-
 		virtual bool ShouldExtractSymbols(const StringView& fileName) const override
 		{
 			return fileName.EndsWith(TCV(".obj")) || fileName.EndsWith(TCV(".o"));
@@ -380,10 +353,21 @@ namespace uba
 
 	class ApplicationRulesClangClExe : public ApplicationRulesClangPlusPlusExe
 	{
+		using Super = ApplicationRulesClangPlusPlusExe;
 	public:
 		virtual DependencyCrawlerType GetDependencyCrawlerType() const override
 		{
 			return DependencyCrawlerType_MsvcCompiler;
+		}
+
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
+		{
+			return Super::IsOutputFile(fileName, systemTemp) || fileName.Contains(TCV("response-")); // file used by internally spawned clang-cl.exe. Note this is only generated when command line is very long
+		}
+
+		virtual bool KeepInMemory(StringView fileName, StringView systemTemp, bool isRunningRemote, bool isWrite) const override
+		{
+			return fileName.StartsWith(systemTemp);
 		}
 	};
 
@@ -391,7 +375,7 @@ namespace uba
 	{
 		using Super = ApplicationRulesClang;
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.Contains(TCV(".tmp")); // both .so.tmp and .tmp123456
 		}
@@ -411,14 +395,14 @@ namespace uba
 	{
 		using Super = ApplicationRulesClang;
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.Contains(TCV(".temp-stream-"));
 		}
 
 		virtual u64 FileTypeMaxSize(const StringView& file, bool isSystemOrTempFile) const override
 		{
-			if (IsOutputFile(file))
+			if (file.Contains(TCV(".temp-stream-")))
 				return 14ull * 1024 * 1024 * 1024; // This is ridiculous (needed for asan targets)
 			return Super::FileTypeMaxSize(file, isSystemOrTempFile);
 		}
@@ -426,7 +410,7 @@ namespace uba
 
 	class ApplicationRulesDumpSymsExe : public ApplicationRulesClang
 	{
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return false; // fileName.EndsWith(TCV(".psym")); With psym as output file the BreakpadSymbolEncoder fails to output a .sym file
 		}
@@ -449,33 +433,25 @@ namespace uba
 	{
 		using Super = ApplicationRulesClangPlusPlusExe;
 
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			return fileName.EndsWith(TCV("-telemetry.json")) || Super::IsThrowAway(fileName, isRunningRemote);
 		}
-
-		//virtual bool NeedsSharedMemory(const tchar* file)
-		//{
-		//	return fileName.Contains(TCV("lto-llvm")); // Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
-		//}
 	};
 
 	class ApplicationRulesLdExePlatform1 : public ApplicationRules
 	{
 		using Super = ApplicationRules;
 
-		//virtual bool IsOutputFile(const StringView& fileName) const override
-		//{
-		//	return fileName.EndsWith(TCV(".self")) || Equals(file, TC("Symbols.map"));
-		//}
-		virtual bool KeepInMemory(const StringView& fileName, const tchar* systemTemp, bool isRunningRemote, bool isWrite) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
+		{
+			return fileName.Contains(TCV("thinlto-")); // Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
+		}
+
+		virtual bool KeepInMemory(StringView fileName, StringView systemTemp, bool isRunningRemote, bool isWrite) const override
 		{
 			return Super::KeepInMemory(fileName, systemTemp, isRunningRemote, isWrite)
 				|| fileName.Contains(TCV("thinlto-"));// Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
-		}
-		virtual bool NeedsSharedMemory(const tchar* file) const override
-		{
-			return Contains(file, TC("thinlto-")); // Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
 		}
 
 		virtual bool CanDependOnCompressedFiles() override
@@ -488,42 +464,37 @@ namespace uba
 	{
 		using Super = ApplicationRulesClangPlusPlusExe;
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
-			return fileName.Contains(TCV(".self")) || Super::IsOutputFile(fileName);
+			return fileName.Contains(TCV(".self")) || Super::IsOutputFile(fileName, systemTemp);
 		}
 
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool KeepTempOutputFile(const StringView& fileName) const override
+		{
+			return fileName.Contains(TCV(".native."));
+		}
+
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			return Super::IsThrowAway(fileName, isRunningRemote)
 				|| (fileName.EndsWith(TCV("-telemetry.json"))); // Seems like these can collide when running distributed thinlto
 		}
-
-		//virtual bool NeedsSharedMemory(const tchar* file)
-		//{
-		//	return fileName.Contains(TCV("lto-llvm")); // Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
-		//}
 	};
 
 	class ApplicationRulesLldExePlatform2 : public ApplicationRules
 	{
 		using Super = ApplicationRules;
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.Contains(TCV(".self"));
 		}
 
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			return Super::IsThrowAway(fileName, isRunningRemote)
 				|| (fileName.EndsWith(TCV("-telemetry.json"))); // Seems like these can collide when running distributed thinlto
 		}
-
-		//virtual bool NeedsSharedMemory(const tchar* file)
-		//{
-		//	return fileName.Contains(TCV("lto-llvm")); // Used by a clang based platform's link time optimization pass. Shared from lto process back to linker process
-		//}
 
 		virtual bool CanDependOnCompressedFiles() override
 		{
@@ -535,7 +506,7 @@ namespace uba
 	{
 		using Super = ApplicationRules;
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".split"));
 		}
@@ -550,14 +521,14 @@ namespace uba
 			return !fileName.EndsWith(TCV(".split"));
 		}
 
-		virtual bool KeepInMemory(const StringView& fileName, const tchar* systemTemp, bool isRunningRemote, bool isWrite) const override
+		virtual bool KeepInMemory(StringView fileName, StringView systemTemp, bool isRunningRemote, bool isWrite) const override
 		{
 			if (isWrite && fileName.Contains(TCV("\\Split\\")) && fileName.EndsWith(TCV(".split")))
 				return true;
 			return false;
 		}
 
-		virtual bool IsThrowAway(const StringView& fileName, bool isRunningRemote) const override
+		virtual bool IsThrowAway(StringView fileName, bool isRunningRemote) const override
 		{
 			if (fileName.Contains(TCV("\\Split\\")) && fileName.EndsWith(TCV(".split")))
 				return true;
@@ -581,7 +552,7 @@ namespace uba
 			return true;
 		}
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.Contains(TCV(".generated.dummy"))
 				|| fileName.EndsWith(TCV(".ispc.bc"))
@@ -599,11 +570,6 @@ namespace uba
 			return Super::FileTypeMaxSize(file, isSystemOrTempFile);
 		}
 
-		virtual bool IsCacheable() const override
-		{
-			return true;
-		}
-
 		virtual bool ShouldExtractSymbols(const StringView& fileName) const override
 		{
 			return fileName.EndsWith(TCV(".obj")) || fileName.EndsWith(TCV(".o"));
@@ -617,7 +583,7 @@ namespace uba
 
 	class ApplicationRulesUBTDll : public ApplicationRules
 	{
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return false;
 			// TODO: These does not work when UnrealBuildTool creates these files multiple times in a row (building multiple targets)
@@ -630,7 +596,7 @@ namespace uba
 
 	class ApplicationRulesPVSStudio : public ApplicationRules
 	{
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".PVS-Studio.log"))
 				|| fileName.EndsWith(TCV(".pvslog"))
@@ -658,6 +624,20 @@ namespace uba
 #endif // #if PLATFORM_WINDOWS
 	};
 
+	class ApplicationRulesIWYU : public ApplicationRulesClangClExe
+	{
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
+		{
+			return fileName.EndsWith(TCV(".c.d"))
+				|| fileName.EndsWith(TCV(".h.d"))
+				|| fileName.EndsWith(TCV(".h.d"))
+				|| fileName.EndsWith(TCV(".cc.d"))
+				|| fileName.EndsWith(TCV(".cpp.d"))
+				|| fileName.EndsWith(TCV(".iwyu"))
+				;
+		}
+	};
+
 	class ApplicationRulesShaderCompileWorker : public ApplicationRules
 	{
 		virtual bool IsRarelyRead(const StringView& file) const override
@@ -665,7 +645,7 @@ namespace uba
 			return file.Contains(TCV(".uba."));
 		}
 
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".tmp")) || fileName.EndsWith(TCV(".out"));
 		}
@@ -674,11 +654,16 @@ namespace uba
 		{
 			return true;
 		}
+
+		virtual bool IsInvisible(const StringView& fileName) const override
+		{
+			return fileName.EndsWith(TCV(".out"));
+		}
 	};
 
 	class ApplicationRulesUbaObjTool : public ApplicationRules
 	{
-		virtual bool IsOutputFile(const StringView& fileName) const override
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
 		{
 			return fileName.EndsWith(TCV(".obj"))
 				|| fileName.EndsWith(TCV(".exp"));
@@ -687,6 +672,24 @@ namespace uba
 		virtual bool CanDependOnCompressedFiles() override
 		{
 			return true;
+		}
+
+		virtual DependencyCrawlerType GetDependencyCrawlerType() const override
+		{
+			return DependencyCrawlerType_MsvcLinker;
+		}
+	};
+
+	class ApplicationRulesUbaTestApp : public ApplicationRules
+	{
+		virtual bool IsOutputFile(StringView fileName, StringView systemTemp) const override
+		{
+			return fileName.EndsWith(TCV(".out"));
+		}
+
+		virtual bool IsInvisible(const StringView& fileName) const override
+		{
+			return fileName.EndsWith(TCV(".out"));
 		}
 	};
 
@@ -744,6 +747,8 @@ namespace uba
 			{ ApplicationHash(TC("ubaobjtool.exe")),			new ApplicationRulesUbaObjTool() },
 			{ ApplicationHash(TC("shadercompileworker.exe")),	new ApplicationRulesShaderCompileWorker() },
 			{ ApplicationHash(TC("instr-clang-cl.exe")),		new ApplicationRulesClangClExe() },
+			{ ApplicationHash(TC("include-what-you-use.exe")),	new ApplicationRulesIWYU() },
+			{ ApplicationHash(TC("ubatestapp.exe")),			new ApplicationRulesUbaTestApp() },
 			//{ L"MSBuild.dll"),				new ApplicationRules() },
 			//{ L"BreakpadSymbolEncoder.exe"),	new ApplicationRulesClang() },
 			//{ L"cmd.exe"),		new ApplicationRules() },
@@ -752,6 +757,7 @@ namespace uba
 			{ ApplicationHash(TC("ld.lld")),					new ApplicationRulesLdLLdExe() },
 			{ ApplicationHash(TC("ispc")),						new ApplicationRulesISPCExe() },
 			{ ApplicationHash(TC("shadercompileworker")),		new ApplicationRulesShaderCompileWorker() },
+			{ ApplicationHash(TC("ubatestapp")),				new ApplicationRulesUbaTestApp() },
 #endif
 			{ 0, nullptr }
 		};

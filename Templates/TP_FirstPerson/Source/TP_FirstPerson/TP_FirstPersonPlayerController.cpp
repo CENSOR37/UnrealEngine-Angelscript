@@ -6,6 +6,9 @@
 #include "Engine/LocalPlayer.h"
 #include "InputMappingContext.h"
 #include "TP_FirstPersonCameraManager.h"
+#include "Blueprint/UserWidget.h"
+#include "TP_FirstPerson.h"
+#include "Widgets/Input/SVirtualJoystick.h"
 
 ATP_FirstPersonPlayerController::ATP_FirstPersonPlayerController()
 {
@@ -13,16 +16,55 @@ ATP_FirstPersonPlayerController::ATP_FirstPersonPlayerController()
 	PlayerCameraManagerClass = ATP_FirstPersonCameraManager::StaticClass();
 }
 
+void ATP_FirstPersonPlayerController::BeginPlay()
+{
+	Super::BeginPlay();
+
+	
+	// only spawn touch controls on local player controllers
+	if (SVirtualJoystick::ShouldDisplayTouchInterface() && IsLocalPlayerController())
+	{
+		// spawn the mobile controls widget
+		MobileControlsWidget = CreateWidget<UUserWidget>(this, MobileControlsWidgetClass);
+
+		if (MobileControlsWidget)
+		{
+			// add the controls to the player screen
+			MobileControlsWidget->AddToPlayerScreen(0);
+
+		} else {
+
+			UE_LOG(LogTP_FirstPerson, Error, TEXT("Could not spawn mobile controls widget."));
+
+		}
+
+	}
+}
+
 void ATP_FirstPersonPlayerController::SetupInputComponent()
 {
 	Super::SetupInputComponent();
 
-	// Add Input Mapping Context
-	if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
+	// only add IMCs for local player controllers
+	if (IsLocalPlayerController())
 	{
-		for (UInputMappingContext* CurrentContext : DefaultMappingContexts)
+		// Add Input Mapping Context
+		if (UEnhancedInputLocalPlayerSubsystem* Subsystem = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer()))
 		{
-			Subsystem->AddMappingContext(CurrentContext, 0);
+			for (UInputMappingContext* CurrentContext : DefaultMappingContexts)
+			{
+				Subsystem->AddMappingContext(CurrentContext, 0);
+			}
+
+			// only add these IMCs if we're not using mobile touch input
+			if (!SVirtualJoystick::ShouldDisplayTouchInterface())
+			{
+				for (UInputMappingContext* CurrentContext : MobileExcludedMappingContexts)
+				{
+					Subsystem->AddMappingContext(CurrentContext, 0);
+				}
+			}
 		}
 	}
+	
 }

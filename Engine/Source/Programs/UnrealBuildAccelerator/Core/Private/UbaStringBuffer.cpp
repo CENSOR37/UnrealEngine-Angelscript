@@ -216,6 +216,20 @@ namespace uba
 		return Append(buf);
 	}
 
+	StringBufferBase& StringBufferBase::AppendBase62(u64 v)
+	{
+		tchar temp[16];
+		tchar* it = temp + 16;
+		if (v == 0)
+			*--it = '0';
+		while (v > 0)
+		{
+			*--it = g_base64Chars[v % 62];
+			v /= 62;
+		}
+		return Append(it, 16 - u32(it - temp));
+	}
+
 	StringBufferBase& StringBufferBase::AppendValue(u64 v)
 	{
 		tchar buf[256];
@@ -390,6 +404,21 @@ namespace uba
 			return false;
 		out = u16(temp);
 		return true;
+	}
+
+	bool StringBufferBase::Parse(bool& out) const
+	{
+		if (Equals(TCV("true")) || Equals(TCV("1")))
+		{
+			out = true;
+			return true;
+		}
+		if (Equals(TCV("false")) || Equals(TCV("0")))
+		{
+			out = false;
+			return true;
+		}
+		return false;
 	}
 
 	bool StringBufferBase::Parse(float& out) const

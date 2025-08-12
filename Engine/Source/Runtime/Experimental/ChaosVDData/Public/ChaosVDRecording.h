@@ -388,6 +388,14 @@ struct FChaosVDGameFrameDataWrapper
 	TSharedPtr<FChaosVDGameFrameData> FrameData;
 };
 
+USTRUCT()
+struct FChaosVDGameFrameDataWrapperContext
+{
+	GENERATED_BODY()
+
+	TArray<int32, TInlineAllocator<25>> SupportedSolverIDs;
+};
+
 enum class EChaosVDRecordingAttributes : uint8
 {
 	None = 0,

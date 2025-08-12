@@ -191,6 +191,25 @@ namespace {
 	#endif
 		return nullptr;
 	}
+
+	/** Hotfix 5.6.1: Helper function to run OpenXR calls which may access VkQueue on the Vulkan submission thread */
+	void RunOnGraphicsQueue(TFunction<void()>&& CodeToRun)
+	{
+#ifdef XR_USE_GRAPHICS_API_VULKAN
+		if (RHIGetInterfaceType() == ERHIInterfaceType::Vulkan)
+		{
+			GetIVulkanDynamicRHI()->RHIRunOnQueue(EVulkanRHIRunOnQueueType::Graphics, [CodeToRun](VkQueue Queue)
+			{
+				FTaskTagScope Scope(ETaskTag::EParallelRhiThread);
+				CodeToRun();
+			}, false);
+		}
+		else
+#endif
+		{
+			CodeToRun();
+		}
+	}
 }
 
 //---------------------------------------------------
@@ -252,19 +271,10 @@ void FOpenXRHMD::GetMotionControllerData(UObject* WorldContext, const EControlle
 	MotionControllerData.HandIndex = Hand;
 	MotionControllerData.bValid = false;
 
-	TArray<int32> Devices;
-	if (EnumerateTrackedDevices(Devices, EXRTrackedDeviceType::Controller) && Devices.IsValidIndex((int32)Hand))
+	FString InteractionProfile;
+	if (GetCurrentInteractionProfile(Hand, InteractionProfile))
 	{
-		FReadScopeLock SessionLock(SessionHandleMutex);
-		if (Session)
-		{
-			XrInteractionProfileState Profile = { XR_TYPE_INTERACTION_PROFILE_STATE };
-			if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(Session, GetTrackedDevicePath(Devices[(int32)Hand]), &Profile)) &&
-				Profile.interactionProfile != XR_NULL_PATH)
-			{
-				MotionControllerData.DeviceName = FOpenXRPath(Profile.interactionProfile);
-			}
-		}
+		MotionControllerData.DeviceName = FName(InteractionProfile);
 	}
 
 	FName HandTrackerName("OpenXRHandTracking");
@@ -398,19 +408,10 @@ void FOpenXRHMD::GetMotionControllerState(UObject* WorldContext, const EXRSpaceT
 	MotionControllerState.XRSpaceType = XRSpaceType;
 	MotionControllerState.bValid = false;
 
-	TArray<int32> Devices;
-	if (EnumerateTrackedDevices(Devices, EXRTrackedDeviceType::Controller) && Devices.IsValidIndex((int32)Hand))
+	FString InteractionProfile;
+	if (GetCurrentInteractionProfile(Hand, InteractionProfile))
 	{
-		FReadScopeLock SessionLock(SessionHandleMutex);
-		if (Session)
-		{
-			XrInteractionProfileState Profile = { XR_TYPE_INTERACTION_PROFILE_STATE };
-			if (XR_SUCCEEDED(xrGetCurrentInteractionProfile(Session, GetTrackedDevicePath(Devices[(int32)Hand]), &Profile)) &&
-				Profile.interactionProfile != XR_NULL_PATH)
-			{
-				MotionControllerState.DeviceName = FOpenXRPath(Profile.interactionProfile);
-			}
-		}
+		MotionControllerState.DeviceName = FName(InteractionProfile);
 	}
 
 	if ((Hand == EControllerHand::Left) || (Hand == EControllerHand::Right))
@@ -512,26 +513,10 @@ void FOpenXRHMD::GetHandTrackingState(UObject* WorldContext, const EXRSpaceType 
 
 bool FOpenXRHMD::GetCurrentInteractionProfile(const EControllerHand Hand, FString& InteractionProfile)
 {
-	int32 DeviceId = -1;
-	if (Hand == EControllerHand::HMD)
+	const XrPath Path = GetUserPathForControllerHand(Hand);
+	if (Path == XR_NULL_PATH)
 	{
-		DeviceId = IXRTrackingSystem::HMDDeviceId;
-	}
-	else
-	{
-		TArray<int32> Devices;
-		if (EnumerateTrackedDevices(Devices, EXRTrackedDeviceType::Controller))
-		{
-			if (Devices.IsValidIndex((int32)Hand))
-			{
-				DeviceId = Devices[(int32)Hand];
-			}
-		}
-	}
-
-	if (DeviceId == -1)
-	{
-		UE_LOG(LogHMD, Warning, TEXT("GetCurrentInteractionProfile failed because that EControllerHandValue %i does not map to a device!"), int(Hand));
+		UE_LOG(LogHMD, Warning, TEXT("GetCurrentInteractionProfile failed because that EControllerHandValue %i does not map to a user path!"), int(Hand));
 		return false;
 	}
 
@@ -539,7 +524,6 @@ bool FOpenXRHMD::GetCurrentInteractionProfile(const EControllerHand Hand, FStrin
 	if (Session)
 	{
 		XrInteractionProfileState Profile{ XR_TYPE_INTERACTION_PROFILE_STATE };
-		XrPath Path = GetTrackedDevicePath(DeviceId);
 		XrResult Result = xrGetCurrentInteractionProfile(Session, Path, &Profile);
 		if (XR_SUCCEEDED(Result))
 		{
@@ -790,6 +774,18 @@ void FOpenXRHMD::GetFieldOfView(float& OutHFOVInDegrees, float& OutVFOVInDegrees
 	}
 	OutHFOVInDegrees = FMath::RadiansToDegrees(UnifiedFov.angleRight - UnifiedFov.angleLeft);
 	OutVFOVInDegrees = FMath::RadiansToDegrees(UnifiedFov.angleUp - UnifiedFov.angleDown);
+}
+
+void FOpenXRHMD::GetFullFOVInformation(TArray<XrFovf>& FovInfos) const
+{
+	FovInfos.Empty();
+
+	FPipelinedFrameStateAccessorReadOnly LockedPipelineState = GetPipelinedFrameStateForThread();
+	const FPipelinedFrameState& FrameState = LockedPipelineState.GetFrameState();
+	for (const XrView& View : FrameState.Views)
+	{
+		FovInfos.Add(View.fov);
+	}
 }
 
 bool FOpenXRHMD::EnumerateTrackedDevices(TArray<int32>& OutDevices, EXRTrackedDeviceType Type)
@@ -2722,7 +2718,10 @@ bool FOpenXRHMD::AllocateRenderTargetTextures(uint32 SizeX, uint32 SizeY, uint8 
 		if (!bIsAcquireOnAnyThreadSupported)
 		{
 			ExecuteOnRHIThread([Swapchain]() {
-				Swapchain->IncrementSwapChainIndex_RHIThread();
+				RunOnGraphicsQueue([Swapchain]()
+				{
+					Swapchain->IncrementSwapChainIndex_RHIThread();
+				});
 			});
 		}
 		if (FBFoveationImageGenerator && FBFoveationImageGenerator->IsFoveationExtensionEnabled())
@@ -2754,7 +2753,10 @@ bool FOpenXRHMD::AllocateRenderTargetTextures(uint32 SizeX, uint32 SizeY, uint8 
 			if (!bIsAcquireOnAnyThreadSupported)
 			{
 				ExecuteOnRHIThread([EmulationSwapchain]() {
-					EmulationSwapchain->IncrementSwapChainIndex_RHIThread();
+					RunOnGraphicsQueue([EmulationSwapchain]
+					{
+						EmulationSwapchain->IncrementSwapChainIndex_RHIThread();
+					});
 				});
 			}
 		}
@@ -2807,7 +2809,10 @@ void FOpenXRHMD::AllocateDepthTextureInternal(uint32 SizeX, uint32 SizeY, uint32
 		if (!bIsAcquireOnAnyThreadSupported)
 		{
 			ExecuteOnRHIThread([DepthSwapchain]() {
-				DepthSwapchain->IncrementSwapChainIndex_RHIThread();
+				RunOnGraphicsQueue([DepthSwapchain]()
+				{
+					DepthSwapchain->IncrementSwapChainIndex_RHIThread();
+				});
 			});
 		}
 	}
@@ -3379,7 +3384,11 @@ void FOpenXRHMD::OnBeginRendering_RenderThread(FRDGBuilder& GraphBuilder, FScene
 		// For now, leaving swapchain acquisition outside of an RDG pass to make sure the swapchain is acquired early enough.
 		GraphBuilder.RHICmdList.EnqueueLambda([this, FrameState = PipelinedFrameStateRendering, ColorSwapchain, DepthSwapchain, EmulationSwapchain](FRHICommandListImmediate& InRHICmdList)
 		{
-			OnBeginRendering_RHIThread(InRHICmdList.GetContext(), FrameState, ColorSwapchain, DepthSwapchain, EmulationSwapchain);
+			IRHICommandContext* Context = &InRHICmdList.GetContext();
+			RunOnGraphicsQueue([this, FrameState = PipelinedFrameStateRendering, ColorSwapchain, DepthSwapchain, EmulationSwapchain, Context]()
+			{
+				OnBeginRendering_RHIThread(*Context, FrameState, ColorSwapchain, DepthSwapchain, EmulationSwapchain);
+			});
 		});
 	}
 }
@@ -3827,7 +3836,7 @@ void FOpenXRHMD::RequestExitApp()
 
 void FOpenXRHMD::OnBeginRendering_RHIThread(IRHICommandContext& RHICmdContext, const FPipelinedFrameState& InFrameState, FXRSwapChainPtr ColorSwapchain, FXRSwapChainPtr DepthSwapchain, FXRSwapChainPtr EmulationSwapchain)
 {
-	ensure(IsInRenderingThread() || IsInRHIThread());
+	ensure(IsInRenderingThread() || IsInRHIThread() || IsInParallelRHIThread());
 
 	// TODO: Add a hook to resolve discarded frames before we start a new frame.
 	UE_CLOG(bIsRendering, LogHMD, Verbose, TEXT("Discarded previous frame and started rendering a new frame."));
@@ -3938,7 +3947,7 @@ void FOpenXRHMD::OnBeginRendering_RHIThread(IRHICommandContext& RHICmdContext, c
 
 void FOpenXRHMD::OnFinishRendering_RHIThread(IRHICommandContext& RHICmdContext)
 {
-	ensure(IsInRenderingThread() || IsInRHIThread());
+	ensure(IsInRenderingThread() || IsInRHIThread() || IsInParallelRHIThread());
 
 	SCOPED_NAMED_EVENT(EndFrame, FColor::Red);
 
@@ -4179,8 +4188,11 @@ void FOpenXRHMD::CopySwapchainTexture_RenderThread(FRDGBuilder& GraphBuilder, FR
 	{
 		RHICmdList.EnqueueLambda([DstSwapChain](FRHICommandListImmediate& InRHICmdList)
 		{
-			DstSwapChain->IncrementSwapChainIndex_RHIThread();
-			DstSwapChain->WaitCurrentImage_RHIThread(OPENXR_SWAPCHAIN_WAIT_TIMEOUT);
+			RunOnGraphicsQueue([DstSwapChain]()
+			{
+				DstSwapChain->IncrementSwapChainIndex_RHIThread();
+				DstSwapChain->WaitCurrentImage_RHIThread(OPENXR_SWAPCHAIN_WAIT_TIMEOUT);
+			});
 		});
 	});
 
@@ -4202,7 +4214,10 @@ void FOpenXRHMD::CopySwapchainTexture_RenderThread(FRDGBuilder& GraphBuilder, FR
 	{
 		RHICmdList.EnqueueLambda([DstSwapChain, bCapturableRequiresRHIContext](FRHICommandListImmediate& InRHICmdList)
 		{
-			DstSwapChain->ReleaseCurrentImage_RHIThread(bCapturableRequiresRHIContext ? &InRHICmdList.GetContext() : nullptr);
+			RunOnGraphicsQueue([DstSwapChain, bCapturableRequiresRHIContext, &InRHICmdList]()
+			{
+				DstSwapChain->ReleaseCurrentImage_RHIThread(bCapturableRequiresRHIContext ? &InRHICmdList.GetContext() : nullptr);
+			});
 		});
 	});
 }
@@ -4405,6 +4420,27 @@ void FOpenXRHMD::FTrackingSpace::DestroySpace()
 		XR_ENSURE(xrDestroySpace(Handle));
 	}
 	Handle = XR_NULL_HANDLE;
+}
+
+XrPath FOpenXRHMD::GetUserPathForControllerHand(EControllerHand Hand)
+{
+	XrPath Path = XR_NULL_PATH;
+	switch  (Hand)
+	{
+	case EControllerHand::Left:
+		Path = FOpenXRPath("/user/hand/left");
+		break;
+	case EControllerHand::Right:
+		Path = FOpenXRPath("/user/hand/right");
+		break;
+	case EControllerHand::HMD:
+		Path = FOpenXRPath("/user/head");
+		break;
+	default:
+		break;
+	}
+	
+	return Path;
 }
 
 #undef LOCTEXT_NAMESPACE

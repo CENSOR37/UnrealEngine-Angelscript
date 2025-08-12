@@ -72,9 +72,20 @@ uint64 ULandscapeTextureHash::CalculateTextureHash64(UTexture2D* LandscapeTextur
 	const int32 MipIndex = 0;
 	const int64 MipSizeInBytes = LandscapeTexture->Source.CalcMipSize(MipIndex);
 	const int64 MipSizeInPixels = MipSizeInBytes / 4;
+	uint64 Hash;
 	const FColor* MipData = (const FColor*)LandscapeTexture->Source.LockMipReadOnly(MipIndex);
-	uint64 Hash = CalculateTextureHash64(MipData, MipSizeInPixels, TextureType);
-	LandscapeTexture->Source.UnlockMip(MipIndex);
+	if (MipData) // this can be null if the texture data is corrupted and fails to decompress
+	{
+//		bOutHashIsValid = true;			// temporary removal to avoid changing header files in 5.6 hotfix
+		Hash = CalculateTextureHash64(MipData, MipSizeInPixels, TextureType);
+		LandscapeTexture->Source.UnlockMip(MipIndex);
+	}
+	else
+	{
+		UE_LOG(LogLandscape, Warning, TEXT("Could not calculate the texture hash for landscape texture '%s' because the texture could not be locked (it may be corrupt or being modified incorrectly)"), *LandscapeTexture->GetName());
+		Hash = 0;
+//		bOutHashIsValid = false;		// temporary removal to avoid changing header files in 5.6 hotfix
+	}
 	return Hash;
 }
 
@@ -287,6 +298,7 @@ void ULandscapeTextureHash::UpdateHash(UTexture2D* LandscapeTexture, ELandscapeT
 	}
 
 	FGuid NewHash;
+	bool bHashIsValid = true;
 	if ((TextureUsage != ELandscapeTextureUsage::FinalData) ||
 		(TextureType == ELandscapeTextureType::Unknown))
 	{
@@ -303,18 +315,45 @@ void ULandscapeTextureHash::UpdateHash(UTexture2D* LandscapeTexture, ELandscapeT
 		else
 		{
 			// otherwise compute a new one
-			NewHash = CalculateTextureHashGUID(LandscapeTexture, TextureType);
+			// NewHash = CalculateTextureHashGUID(LandscapeTexture, TextureType, bHashIsValid);
+
+			// NOTE: here we have inlined CalculateTextureHashGUID as a temporary hotfix for 5.6, to avoid changing header files
+			// In mainline the function has changed to return bHashIsValid
+			{
+				const int32 MipIndex = 0;
+				const int64 MipSizeInBytes = LandscapeTexture->Source.CalcMipSize(MipIndex);
+				const int64 MipSizeInPixels = MipSizeInBytes / 4;
+				uint64 Hash64;
+				const FColor* MipData = (const FColor*)LandscapeTexture->Source.LockMipReadOnly(MipIndex);
+				if (MipData) // this can be null if the texture data is corrupted and fails to decompress
+				{
+					bHashIsValid = true;
+					Hash64 = CalculateTextureHash64(MipData, MipSizeInPixels, TextureType);
+					LandscapeTexture->Source.UnlockMip(MipIndex);
+				}
+				else
+				{
+					UE_LOG(LogLandscape, Warning, TEXT("Could not calculate the texture hash for landscape texture '%s' because the texture could not be locked (it may be corrupt or being modified incorrectly)"), *LandscapeTexture->GetName());
+					Hash64 = 0;
+					bHashIsValid = false;
+				}
+				NewHash = UE::Landscape::Private::Hash64ToGUID(Hash64);
+			}
+			// End of temporary inline code
 		}
 	}
 
-	TextureHash->TextureHashGUID = NewHash;
-	TextureHash->LastSourceID = LandscapeTextureSourceId;
-	TextureHash->TextureType = TextureType;
-	TextureHash->TextureUsage = TextureUsage;
-
-	if (bNewlyCreated)
+	if (bHashIsValid)
 	{
-		TextureHash->RecentlySerializedHashes.Add(LandscapeTextureSourceId, NewHash);
+		TextureHash->TextureHashGUID = NewHash;
+		TextureHash->LastSourceID = LandscapeTextureSourceId;
+		TextureHash->TextureType = TextureType;
+		TextureHash->TextureUsage = TextureUsage;
+
+		if (bNewlyCreated)
+		{
+			TextureHash->RecentlySerializedHashes.Add(LandscapeTextureSourceId, NewHash);
+		}
 	}
 }
 

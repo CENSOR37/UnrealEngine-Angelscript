@@ -24,6 +24,10 @@ uint {DataInterfaceName}_ElementCountMultiplier;
 RWStructuredBuffer<uint> {DataInterfaceName}_ElementCountersBuffer;
 uint {DataInterfaceName}_ElementCountersPresent;
 
+StructuredBuffer<int> {DataInterfaceName}_BufferToGraphStringKey;
+
+int {DataInterfaceName}_NumRemappedStringKeys;
+
 // #################### HEADER READERS ##########################
 
 uint GetNumData_{DataInterfaceName}()
@@ -227,7 +231,8 @@ float4x4 GetTransform_{DataInterfaceName}(uint DataIndex, uint ElementIndex, int
 int GetStringKey_{DataInterfaceName}(uint DataIndex, uint ElementIndex, int AttributeId)
 {
 	// String keys are represented as ints.
-	return GetInt_{DataInterfaceName}(DataIndex, ElementIndex, AttributeId);
+	const int StringKey = GetInt_{DataInterfaceName}(DataIndex, ElementIndex, AttributeId);
+	return (StringKey < {DataInterfaceName}_NumRemappedStringKeys) ? {DataInterfaceName}_BufferToGraphStringKey[StringKey] : StringKey;
 }
 
 // TODO: left as uint2 which we locked into for 5.5.0. Future version should change this to int.

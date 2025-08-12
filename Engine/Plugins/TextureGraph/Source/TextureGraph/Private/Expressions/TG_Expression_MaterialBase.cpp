@@ -103,22 +103,36 @@ void UTG_Expression_MaterialBase::GenerateMaterialAttributeOptions()
 	AvailableMaterialAttributeIds.Empty();
 	AvailableMaterialAttributeNames.Empty();
 
+	static const FName AttribNames[static_cast<uint8>(EDrawMaterialAttributeTarget::Count)] = {
+		TEXT("Base Color"),
+		TEXT("Metallic"),
+		TEXT("Specular"),
+		TEXT("Roughness"),
+		TEXT("Anisotropy"),
+		TEXT("Emissive Color"),
+		TEXT("Opacity"),
+		TEXT("Opacity Mask"),
+		TEXT("Normal"),
+		TEXT("Tangent")
+	};
+	
 	if (GetMaterial())
 	{
 		UMaterial* RefMaterial = GetMaterial()->GetMaterial();
 		for (int i = MP_EmissiveColor; i < MP_MAX; ++i)
 		{
-			if (RefMaterial->IsPropertyConnected(EMaterialProperty(i)))
+			EMaterialProperty MP = EMaterialProperty(i);
+			if (RefMaterial->IsPropertyConnected(MP))
 			{
-				EDrawMaterialAttributeTarget Attribute = ConvertEMaterialPropertyToEDrawMaterialAttributeTarget(EMaterialProperty(i));
+				if (MP == MP_DiffuseColor && !RefMaterial->IsPropertyConnected(MP_BaseColor))
+				{
+					MP = MP_BaseColor;
+				}
+				EDrawMaterialAttributeTarget Attribute = ConvertEMaterialPropertyToEDrawMaterialAttributeTarget(MP);
 				if (Attribute != EDrawMaterialAttributeTarget::Count)
 				{
 					AvailableMaterialAttributeIds.Add(Attribute);
-
-
-					FName AttributeName = FName(UEnum::GetDisplayValueAsText(Attribute).ToString());
-					AttributeName = FName(FMaterialAttributeDefinitionMap::GetDisplayNameForMaterial(EMaterialProperty(i), RefMaterial).ToString());
-
+					FName AttributeName = AttribNames[static_cast<uint8>(Attribute)];
 					AvailableMaterialAttributeNames.Add(AttributeName);
 				}
 			}

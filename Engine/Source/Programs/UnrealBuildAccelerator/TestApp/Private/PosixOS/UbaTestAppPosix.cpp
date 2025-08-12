@@ -236,7 +236,7 @@ int main(int argc, char* argv[])
 		struct stat attr;
 		if (stat(str, &attr) == -1)
 			return 255;
-		return attr.st_mode;
+		return 1;
 	}
 	else if (strcmp(argv[1], "-popen") == 0)
 	{
@@ -300,5 +300,72 @@ int main(int argc, char* argv[])
 
 		return 0;
 	}
+	else if (strncmp(argv[1], "-virtualFile=", 13) == 0)
+	{
+		const char* file = argv[1]+13;
+		int rh = open(file, O_RDONLY);
+		if (rh == -1)
+			return LogError("Failed to open file %s", file);
+		char data[4] = {};
+		if (read(rh, data, 3) != 3)
+			return LogError("Failed to read 3 bytes from file %s", file);
+		close(rh);
+		if (memcmp(data, "FOO", 3) != 0)
+			return LogError("File %s has wrong content", file);
+	}
+	#if PLATFORM_MAC
+	else if (strcmp(argv[1], "-xcode-select") == 0)
+	{
+		int pipefd[2];
+		if (pipe(pipefd) != 0)
+			return LogError("Failed to create pipe");
+
+		posix_spawn_file_actions_t actions;
+		posix_spawn_file_actions_init(&actions);
+
+		// Close read end in child, redirect stdout to write end
+		posix_spawn_file_actions_addclose(&actions, pipefd[0]);
+		posix_spawn_file_actions_adddup2(&actions, pipefd[1], STDOUT_FILENO);
+		posix_spawn_file_actions_addclose(&actions, pipefd[1]);
+
+		pid_t childPid = 0;
+		const char* execPath = "/usr/bin/xcode-select";
+		const char* args[] { execPath, "--print-path", nullptr };
+		if (posix_spawn(&childPid, execPath, &actions, nullptr, (char**)args, environ) != 0)
+			return LogError("posix_spawn failed");
+		
+		posix_spawn_file_actions_destroy(&actions);
+		close(pipefd[1]);  // Close write end in parent
+
+		bool success = false;
+
+		char buffer[256];
+		int count;
+		while ((count = read(pipefd[0], buffer, sizeof(buffer)-1)) > 0)
+		{
+			buffer[count] = '\0';
+			if (strstr(buffer, "Xcode.app"))
+				success = true;
+		}
+
+		int status = 0;
+		do
+		{
+			if (waitpid(childPid, &status, WUNTRACED | WCONTINUED) == -1)
+				return LogError("waitpid on child process failed (pid %i)", childPid);
+			if (WIFSIGNALED(status))
+				return LogError("Child process killed by signal %d", WTERMSIG(status));
+			if (WIFSTOPPED(status))
+				return LogError("Child process stopped by signal %d", WSTOPSIG(status));
+			if (WIFCONTINUED(status))
+				return LogError("Child process continued");
+		} while (!WIFEXITED(status));
+		if (WEXITSTATUS(status) != 0)
+			return LogError("Child process failed");
+
+		return success ? 0 : -1;
+	}
+	#endif
+
 	return -2;
 }

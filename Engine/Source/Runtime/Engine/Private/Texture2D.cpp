@@ -1682,13 +1682,14 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 	if (GIsEditor && !IsRunningCommandlet())
 	{
 		// Choose a mip level for the thumbnail texture to ensure proper size
-		const uint32 TargetSize = FMath::Clamp(128u, GetTileSize(), 1024u);
+		const uint32 MaxTargetSize = FMath::Min(1024u, GetMax2DTextureDimension());
+		const uint32 TargetSize = FMath::Clamp(128u, GetTileSize(), MaxTargetSize);
 		const uint32 MaxMipLevel = VTData->GetNumMips() - 1u;
 		
 		uint32 MipLevel = 0;
 		uint32 MipWidth = GetSizeX();
 		uint32 MipHeight = GetSizeY();
-		while (MipWidth > TargetSize && MipHeight > TargetSize && MipLevel < MaxMipLevel)
+		while (((MipWidth > TargetSize && MipHeight > TargetSize) || MipWidth > MaxTargetSize || MipHeight > MaxTargetSize) && MipLevel < MaxMipLevel)
 		{
 			++MipLevel;
 			MipWidth = FMath::DivideAndRoundUp(MipWidth, 2u);
@@ -1732,8 +1733,6 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 			const uint32 LayerMask = 1u;
 
 			// Get or create the target texture to composite tiles to.
-			TRefCountPtr<IPooledRenderTarget> PooledRenderTarget;
-			
 			// First try reusing the current referenced texture.
 			// We do that because swapping the referenced texture can be expensive if we are doing a recreate of all textures.
 			FRHITexture* ReferencedTexture = TextureReferenceRHI->GetReferencedTexture();
@@ -1742,7 +1741,6 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 				FRHITextureDesc const& ExistingDesc = ReferencedTexture->GetDesc();
 				if (ExistingDesc.Format == PixelFormat && ExistingDesc.GetSize() == FIntVector(MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, 1))
 				{
-					PooledRenderTarget = CreateRenderTarget(ReferencedTexture, TEXT("VTEditorResource"));
 					Texture2DRHI = ReferencedTexture;
 				}
 			}
@@ -1750,13 +1748,14 @@ void FVirtualTexture2DResource::InitializeEditorResources(IVirtualTexture* InVir
 			// If we can't reuse the referenced texture then create it.
 			if (Texture2DRHI == nullptr)
 			{
-				FRDGTextureRef Texture = GraphBuilder.CreateTexture(FRDGTextureDesc::Create2D(
-					FIntPoint(MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels),
-					PixelFormat, FClearValueBinding::Black,	TexCreateFlags), TEXT("VTEditorResource"));
+				const FRHITextureCreateDesc Desc =
+					FRHITextureCreateDesc::Create2D(TEXT("VTEditorResource"), MipWidthInTiles * TileSizeInPixels, MipHeightInTiles * TileSizeInPixels, PixelFormat)
+					.SetFlags(ETextureCreateFlags::ShaderResource);
 
-				PooledRenderTarget = GraphBuilder.ConvertToExternalTexture(Texture);
-				Texture2DRHI = PooledRenderTarget->GetRHI();
+				Texture2DRHI = RHICreateTexture(Desc);
 			}
+			
+			TRefCountPtr<IPooledRenderTarget> PooledRenderTarget = CreateRenderTarget(Texture2DRHI, TEXT("VTEditorResource"));
 
 			// Produce all the tiles.
 			TArray<IVirtualTextureFinalizer*> Finalizers;

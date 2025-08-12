@@ -214,6 +214,10 @@ namespace UE::MetaHuman
 			OutRLJointToUEBoneIndices.Add(BoneIndex);
 		}
 	}
+
+	// True if TryAddObjectToEdit is running
+	// TODO: Make this a member of the subsystem
+	static bool bIsAddingObjectToEdit = false;
 }
 
 FMetaHumanCharacterEditorData::FMetaHumanCharacterEditorData()
@@ -568,6 +572,8 @@ bool UMetaHumanCharacterEditorSubsystem::TryAddObjectToEdit(TNotNull<UMetaHumanC
 	// TryAddObjectToEdit should only be called once for a character if it succeeds, until RemoveObjectToEdit is called
 	check(!CharacterDataMap.Contains(InCharacter));
 
+	TGuardValue<bool> TryAddObjectGuard{ UE::MetaHuman::bIsAddingObjectToEdit, true };
+
 	// Start loading the texture synthesis data in an async task
 	UE::Tasks::FTask FaceTextureSynthesizerLoadTask = {};
 	if (!FaceTextureSynthesizer.IsValid())
@@ -760,6 +766,11 @@ TSharedPtr<FMetaHumanCharacterEditorData> UMetaHumanCharacterEditorSubsystem::Cr
 	USkeletalMesh* BodyMesh = nullptr;
 	GetFaceAndBodySkeletalMeshes(InCharacter, InParams, FaceMesh, BodyMesh);
 
+	if (!FaceMesh || !BodyMesh)
+	{
+		return nullptr;
+	}
+
 	TSharedRef<FDNAToSkelMeshMap> FaceDnaToSkelMeshMap = MakeShareable(USkelMeshDNAUtils::CreateMapForUpdatingNeutralMesh(FaceMesh));
 	const TSharedRef<FDNAToSkelMeshMap> BodyDnaToSkelMeshMap = MakeShareable(USkelMeshDNAUtils::CreateMapForUpdatingNeutralMesh(BodyMesh));
 
@@ -909,8 +920,15 @@ void UMetaHumanCharacterEditorSubsystem::RemoveObjectToEdit(TNotNull<const UMeta
 {
 	CharacterDataMap.Remove(InCharacter);
 
-	if (CharacterDataMap.IsEmpty())
+	// This function can has the potential to be called during the call to TryAddObjectToEdit
+	// in which case CharacterDataMap may be leading leading to the destruction of the FaceTextureSynthesizer object
+	// while TryAddObjectToEdit expects it to be alive. Checking bIsAddingObjectToEdit here to prevent TS from
+	// being unloaded here. FaceTextureSynthesizer will eventually be released when this function is called for
+	// the new character being opened to edit
+
+	if (CharacterDataMap.IsEmpty() && !UE::MetaHuman::bIsAddingObjectToEdit)
 	{
+		UE_LOGFMT(LogMetaHumanCharacterEditor, Display, "Finalizing Face Texture Synthesizer");
 		FaceTextureSynthesizer.Clear();
 	}
 }
@@ -1061,34 +1079,10 @@ bool UMetaHumanCharacterEditorSubsystem::RemoveTexturesAndRigs(TNotNull<UMetaHum
 	// Remove all textures
 	InCharacter->RemoveAllTextures();
 
-	// Remove items that are not selected from the collection
-	if (UMetaHumanCollection* Collection = InCharacter->GetMutableInternalCollection())
+	if (!InCharacter->SkinSettings.bEnableTextureOverrides)
 	{
-		TArray<FMetaHumanPaletteItemKey> ItemKeysToRemove;
-
-		for (const FMetaHumanCharacterPaletteItem& Item : Collection->GetItems())
-		{
-			if (Item.SlotName == UE::MetaHuman::CharacterPipelineSlots::Character ||
-				Item.SlotName == NAME_None ||
-				Item.WardrobeItem == nullptr)
-			{
-				continue;
-			}		
-
-			TNotNull<const UMetaHumanCharacterInstance*> Instance = Collection->GetDefaultInstance();
-			const FMetaHumanPaletteItemKey PaletteItemKey = Item.GetItemKey();
-
-			const FMetaHumanPipelineSlotSelection SlotSelection{ Item.SlotName, PaletteItemKey };
-			if (!Instance->ContainsSlotSelection(SlotSelection))
-			{
-				ItemKeysToRemove.Add(PaletteItemKey);
-			}
-		}
-
-		for (const FMetaHumanPaletteItemKey& ItemKeyToRemove : ItemKeysToRemove)
-		{
-			verify(Collection->TryRemoveItem(ItemKeyToRemove));
-		}
+		InCharacter->SkinSettings.TextureOverrides.Face.Empty();
+		InCharacter->SkinSettings.TextureOverrides.Body.Empty();
 	}
 
 	InCharacter->MarkPackageDirty();

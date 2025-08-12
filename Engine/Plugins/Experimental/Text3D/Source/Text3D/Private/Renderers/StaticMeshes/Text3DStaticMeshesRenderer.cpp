@@ -43,7 +43,15 @@ void UText3DStaticMeshesRenderer::OnUpdate(EText3DRendererFlags InFlags)
 		TextComponent->ForEachCharacter([this, GeometryExtension](UText3DCharacterBase* InCharacter, uint16 InIndex, uint16 InCount)
 		{
 			UStaticMesh* CachedMesh = GeometryExtension->FindOrLoadGlyphMesh(InCharacter);
-			CharacterMeshes[InIndex]->SetStaticMesh(CachedMesh);
+
+			if (CharacterMeshes.IsValidIndex(InIndex))
+			{
+				CharacterMeshes[InIndex]->SetStaticMesh(CachedMesh);
+			}
+			else
+			{
+				UE_LOG(LogText3D, Warning, TEXT("Invalid component index for character %i"), InIndex)
+			}
 		});
 
 		RefreshBounds();
@@ -59,8 +67,16 @@ void UText3DStaticMeshesRenderer::OnUpdate(EText3DRendererFlags InFlags)
 		{
 			constexpr bool bReset = false;
 			const FTransform& CharacterTransform = InCharacter->GetTransform(bReset);
-			CharacterKernings[InIndex]->SetRelativeTransform(FTransform::Identity);
-			CharacterMeshes[InIndex]->SetRelativeTransform(CharacterTransform);
+
+			if (CharacterKernings.IsValidIndex(InIndex) && CharacterMeshes.IsValidIndex(InIndex))
+			{
+				CharacterKernings[InIndex]->SetRelativeTransform(FTransform::Identity);
+				CharacterMeshes[InIndex]->SetRelativeTransform(CharacterTransform);
+			}
+			else
+			{
+				UE_LOG(LogText3D, Warning, TEXT("Invalid component index for character %i"), InIndex)
+			}
 		});
 
 		RefreshBounds();
@@ -74,22 +90,29 @@ void UText3DStaticMeshesRenderer::OnUpdate(EText3DRendererFlags InFlags)
 
 		TextComponent->ForEachCharacter([this, MaterialExtension](UText3DCharacterBase* InCharacter, uint16 InIndex, uint16 InCount)
 		{
-			UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[InIndex];
-			for (int32 GroupIndex = 0; GroupIndex < static_cast<int32>(EText3DGroupType::TypeCount); GroupIndex++)
+			if (CharacterMeshes.IsValidIndex(InIndex))
 			{
-				const int32 MaterialIndex = StaticMeshComponent->GetMaterialIndex(SlotNames[GroupIndex]);
-
-				if (MaterialIndex == INDEX_NONE)
+				UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[InIndex];
+				for (int32 GroupIndex = 0; GroupIndex < static_cast<int32>(EText3DGroupType::TypeCount); GroupIndex++)
 				{
-					continue;
-				}
+					const int32 MaterialIndex = StaticMeshComponent->GetMaterialIndex(SlotNames[GroupIndex]);
 
-				UMaterialInterface* Material = MaterialExtension->GetMaterial(static_cast<EText3DGroupType>(GroupIndex));
+					if (MaterialIndex == INDEX_NONE)
+					{
+						continue;
+					}
 
-				if (Material != StaticMeshComponent->GetMaterial(MaterialIndex))
-				{
-					StaticMeshComponent->SetMaterial(MaterialIndex, Material);
+					UMaterialInterface* Material = MaterialExtension->GetMaterial(static_cast<EText3DGroupType>(GroupIndex));
+
+					if (Material != StaticMeshComponent->GetMaterial(MaterialIndex))
+					{
+						StaticMeshComponent->SetMaterial(MaterialIndex, Material);
+					}
 				}
+			}
+			else
+			{
+				UE_LOG(LogText3D, Warning, TEXT("Invalid component index for character %i"), InIndex)
 			}
 		});
 	}
@@ -100,14 +123,21 @@ void UText3DStaticMeshesRenderer::OnUpdate(EText3DRendererFlags InFlags)
 
 		TextComponent->ForEachCharacter([this, TextComponent, RenderingExtension](UText3DCharacterBase* InCharacter, uint16 InIndex, uint16 InCount)
 		{
-			UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[InIndex];
-			StaticMeshComponent->SetHiddenInGame(TextComponent->bHiddenInGame);
-			StaticMeshComponent->SetVisibility(TextComponent->GetVisibleFlag() && InCharacter->GetVisibility());
-			StaticMeshComponent->SetCastShadow(RenderingExtension->GetTextCastShadow());
-			StaticMeshComponent->SetCastHiddenShadow(RenderingExtension->GetTextCastHiddenShadow());
-			StaticMeshComponent->SetAffectDynamicIndirectLighting(RenderingExtension->GetTextAffectDynamicIndirectLighting());
-			StaticMeshComponent->SetAffectIndirectLightingWhileHidden(RenderingExtension->GetTextAffectIndirectLightingWhileHidden());
-			StaticMeshComponent->SetHoldout(RenderingExtension->GetTextHoldout());
+			if (CharacterMeshes.IsValidIndex(InIndex))
+			{
+				UStaticMeshComponent* StaticMeshComponent = CharacterMeshes[InIndex];
+				StaticMeshComponent->SetHiddenInGame(TextComponent->bHiddenInGame);
+				StaticMeshComponent->SetVisibility(TextComponent->GetVisibleFlag() && InCharacter->GetVisibility());
+				StaticMeshComponent->SetCastShadow(RenderingExtension->GetTextCastShadow());
+				StaticMeshComponent->SetCastHiddenShadow(RenderingExtension->GetTextCastHiddenShadow());
+				StaticMeshComponent->SetAffectDynamicIndirectLighting(RenderingExtension->GetTextAffectDynamicIndirectLighting());
+				StaticMeshComponent->SetAffectIndirectLightingWhileHidden(RenderingExtension->GetTextAffectIndirectLightingWhileHidden());
+				StaticMeshComponent->SetHoldout(RenderingExtension->GetTextHoldout());
+			}
+			else
+			{
+				UE_LOG(LogText3D, Warning, TEXT("Invalid component index for character %i"), InIndex)
+			}
 		});
 	}
 }

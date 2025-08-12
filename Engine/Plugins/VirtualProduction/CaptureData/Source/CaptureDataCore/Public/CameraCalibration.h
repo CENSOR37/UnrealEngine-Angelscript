@@ -116,6 +116,7 @@ private:
 
 	void CreateLensFileForCalibration(const FCameraCalibration& InCalibration, const FString& InAssetName, bool bInUsingUnrealCoordinateSystem);
 	void AddStereoPair();
+	FString BuildAvailableCalibrationsString() const;
 	
 	EMediaOrientation CameraOrientation;
 };

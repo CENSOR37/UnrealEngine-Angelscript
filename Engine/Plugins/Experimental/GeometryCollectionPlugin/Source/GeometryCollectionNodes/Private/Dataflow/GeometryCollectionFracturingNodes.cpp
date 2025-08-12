@@ -703,8 +703,9 @@ void FPlaneCutterDataflowNode_v2::Evaluate(UE::Dataflow::FContext& Context, cons
 				{
 					const TManagedArray<int32>& TransformIndices = InCollection.GetAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
 
-					NewSelection.Initialize(TransformIndices.Num(), false);
-					OriginalSelection.Initialize(TransformIndices.Num(), false);
+					const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
+					NewSelection.Initialize(NumTransforms, false);
+					OriginalSelection.Initialize(NumTransforms, false);
 
 					// The newly fractured pieces are added to the end of the transform array (starting position is ResultGeometryIndex)
 					for (int32 Idx = ResultGeometryIndex; Idx < TransformIndices.Num(); ++Idx)
@@ -927,8 +928,9 @@ void FSliceCutterDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const F
 				{
 					const TManagedArray<int32>& TransformIndices = InCollection.GetAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
 
-					NewSelection.Initialize(TransformIndices.Num(), false);
-					OriginalSelection.Initialize(TransformIndices.Num(), false);
+					const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
+					NewSelection.Initialize(NumTransforms, false);
+					OriginalSelection.Initialize(NumTransforms, false);
 
 					// The newly fractured pieces are added to the end of the transform array (starting position is ResultGeometryIndex)
 					for (int32 Idx = ResultGeometryIndex; Idx < TransformIndices.Num(); ++Idx)
@@ -1032,8 +1034,9 @@ void FBrickCutterDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const F
 				{
 					const TManagedArray<int32>& TransformIndices = InCollection.GetAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
 
-					NewSelection.Initialize(TransformIndices.Num(), false);
-					OriginalSelection.Initialize(TransformIndices.Num(), false);
+					const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
+					NewSelection.Initialize(NumTransforms, false);
+					OriginalSelection.Initialize(NumTransforms, false);
 
 					// The newly fractured pieces are added to the end of the transform array (starting position is ResultGeometryIndex)
 					for (int32 Idx = ResultGeometryIndex; Idx < TransformIndices.Num(); ++Idx)
@@ -1208,8 +1211,9 @@ void FMeshCutterDataflowNode::Evaluate(UE::Dataflow::FContext& Context, const FD
 					{
 						const TManagedArray<int32>& TransformIndices = InCollection.GetAttribute<int32>("TransformIndex", FGeometryCollection::GeometryGroup);
 
-						NewSelection.Initialize(TransformIndices.Num(), false);
-						OriginalSelection.Initialize(TransformIndices.Num(), false);
+						const int32 NumTransforms = InCollection.NumElements(FGeometryCollection::TransformGroup);
+						NewSelection.Initialize(NumTransforms, false);
+						OriginalSelection.Initialize(NumTransforms, false);
 
 						// The newly fractured pieces are added to the end of the transform array (starting position is ResultGeometryIndex)
 						for (int32 Idx = ResultGeometryIndex; Idx < TransformIndices.Num(); ++Idx)

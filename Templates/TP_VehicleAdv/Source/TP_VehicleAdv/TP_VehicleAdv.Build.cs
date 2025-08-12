@@ -16,7 +16,8 @@ public class TP_VehicleAdv : ModuleRules
 			"EnhancedInput",
 			"ChaosVehicles",
 			"PhysicsCore",
-			"UMG"
+			"UMG",
+			"Slate"
 		});
 
 		PublicIncludePaths.AddRange(new string[] {
@@ -24,7 +25,8 @@ public class TP_VehicleAdv : ModuleRules
 			"TP_VehicleAdv/SportsCar",
 			"TP_VehicleAdv/OffroadCar",
 			"TP_VehicleAdv/Variant_Offroad",
-			"TP_VehicleAdv/Variant_TimeTrial"
+			"TP_VehicleAdv/Variant_TimeTrial",
+			"TP_VehicleAdv/Variant_TimeTrial/UI"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });

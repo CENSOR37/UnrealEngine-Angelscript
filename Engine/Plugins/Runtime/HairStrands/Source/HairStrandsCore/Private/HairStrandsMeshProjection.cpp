@@ -212,6 +212,7 @@ static bool AddHairStrandUpdateMeshTrianglesPass(
 	FGlobalShaderMap* ShaderMap,
 	const uint32 UniqueTriangleCount, 
 	const uint32 TotalSectionCount, // Total section count of the underlying mesh
+	const TArray<uint32>& UniqueMeshSectionIndices,
 	const FCachedGeometry& MeshLODData,
 	FRDGBufferSRVRef UniqueTriangleIndexSRV,
 	FRDGBufferUAVRef OutputCurrUAV,
@@ -269,8 +270,18 @@ static bool AddHairStrandUpdateMeshTrianglesPass(
 	// Allocate data for *all* sections, but only fill in the used/valid sections
 	TArray<FSectionData> SectionDatas;
 	SectionDatas.Init(Default, TotalSectionCount); 
-	for (const FCachedGeometry::Section& MeshSectionData : MeshLODData.Sections)
+	for (uint32 MeshSectionIndex : UniqueMeshSectionIndices)
 	{
+		// MeshLODData.Sections can contains only a sparse set of sections (vs. all sections). 
+		// Thus, the section's index needs to be remapped
+		const int32 RemappedSectionIndex = MeshLODData.Sections.FindLastByPredicate(
+			[MeshSectionIndex](const FCachedGeometry::Section& In) 
+			{ 
+				return In.SectionIndex == MeshSectionIndex; 
+			});
+		check(RemappedSectionIndex != INDEX_NONE);
+
+		const FCachedGeometry::Section& MeshSectionData = MeshLODData.Sections[RemappedSectionIndex];
 		const uint32 SectionIndex = MeshSectionData.SectionIndex;
 		SectionDatas[SectionIndex].TotalIndexCount	= MeshSectionData.TotalIndexCount;
 		SectionDatas[SectionIndex].TotalVertexCount	= MeshSectionData.TotalVertexCount;
@@ -374,6 +385,7 @@ void AddHairStrandUpdateMeshTrianglesPass(
 			ShaderMap,
 			UniqueTriangleCount,
 			TotalMeshSectionCount,
+			RestLODData.GetBulkData().Header.UniqueSectionIndices,
 			MeshLODData,
 			RegisterAsSRV(GraphBuilder, RestLODData.UniqueTriangleIndexBuffer),
 			OutputCurrBuffer.UAV,

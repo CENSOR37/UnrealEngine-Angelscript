@@ -539,7 +539,7 @@ namespace uba
 
 		if ((desiredAccess & (GENERIC_WRITE | GENERIC_READ)) == (GENERIC_WRITE | GENERIC_READ))
 			flags |= O_RDWR;
-		else if (desiredAccess & GENERIC_WRITE)
+		else if (desiredAccess & GENERIC_WRITE || desiredAccess == FILE_WRITE_ATTRIBUTES)
 			flags |= O_WRONLY;
 		else if (desiredAccess & GENERIC_READ)
 			flags |= O_RDONLY;
@@ -690,7 +690,7 @@ namespace uba
 		return false;
 #else
 
-		UBA_ASSERTF(false, TC("CopyFileW not implemented"));
+		UBA_ASSERTF(false, TC("CopyFileW not implemented (From %s to %s)"), existingFileName, newFileName);
 		return false;
 #endif
 	}
@@ -705,17 +705,17 @@ namespace uba
 #endif
 	}
 
-	bool GetFileLastWriteTime(u64& outTime, FileHandle hFile)
+	bool GetFileLastWriteTime(u64& outTime, FileHandle fileHandle)
 	{
 		ExtendedTimerScope ts(KernelStats::GetCurrent().getFileTime);
 #if PLATFORM_WINDOWS
 		FILETIME lastWriteTime;
-		auto res = ::GetFileTime(asHANDLE(hFile), NULL, NULL, &lastWriteTime);
+		auto res = ::GetFileTime(asHANDLE(fileHandle), NULL, NULL, &lastWriteTime);
 		outTime = (u64&)lastWriteTime;
 		return res;
 #else
 		struct stat attr;
-		int res = fstat(asFileDescriptor(hFile), &attr);
+		int res = fstat(asFileDescriptor(fileHandle), &attr);
 		if (res != 0)
 		{
 			UBA_ASSERTF(errno == ENOENT, TC("GetFileLastWriteTime (fstat) error handling not implemented: %s"), strerror(errno));
@@ -732,7 +732,12 @@ namespace uba
 #if PLATFORM_WINDOWS
 		return SetFileTime(asHANDLE(fileHandle), (FILETIME*)&writeTime, NULL, (FILETIME*)&writeTime);
 #else
-		return true;
+		struct timespec times[2];
+		times[0] = times[1] = ToTimeSpec(writeTime);
+		if (futimens(asFileDescriptor(fileHandle), times) == 0)
+			return true;
+		UBA_ASSERTF(false, TC("SetFileLastWriteTime (futimens) error handling not implemented: %s"), strerror(errno));
+		return false;
 #endif
 	}
 
@@ -838,7 +843,11 @@ namespace uba
 		if (errno == EPERM) // Because of System Integrity Protection we might not be allowed to link this file, fallback to copy
 			return false;
 		#endif
-
+		if (errno == EEXIST)
+		{
+			SetLastError(ERROR_ALREADY_EXISTS);
+			return false;
+		}
 		UBA_ASSERTF(false, TC("CreateHardLinkW %s to %s error handling not implemented (%s)"), existingFileName, newFileName, strerror(errno));
 		return false;
 #endif
@@ -965,8 +974,11 @@ namespace uba
 #endif
 	}
 
-	bool DirectoryCache::CreateDirectory(Logger& logger, const tchar* dir)
+	bool DirectoryCache::CreateDirectory(Logger& logger, const tchar* dir, bool* outAlreadyExists)
 	{
+		bool throwaway;
+		bool& alreadyExists = outAlreadyExists ? *outAlreadyExists : throwaway;
+
 		u64 dirLen = TStrlen(dir);
 		if (dir[dirLen - 1] == PathSeparator)
 			--dirLen;
@@ -978,13 +990,22 @@ namespace uba
 		lock.Leave();
 		SCOPED_FUTEX(cd.lock, dirLock);
 		if (cd.handled)
+		{
+			alreadyExists = true;
 			return true;
+		}
 		cd.handled = true;
 		if (uba::CreateDirectoryW(dir))
+		{
+			alreadyExists = false;
 			return true;
+		}
 		u32 lastError = GetLastError();
 		if (lastError == ERROR_ALREADY_EXISTS)
+		{
+			alreadyExists = true;
 			return true;
+		}
 		if (lastError != ERROR_PATH_NOT_FOUND)
 			return logger.Error(TC("Failed to create directory %s (%s)"), dir, LastErrorToText(lastError).data);
 
@@ -997,9 +1018,18 @@ namespace uba
 			return false;
 		if (!CreateDirectory(logger, temp))
 			return false;
-		if (!uba::CreateDirectoryW(dir))
-			return logger.Error(TC("Failed to create directory %s (%s)"), dir, LastErrorToText().data);
-		return true;
+		if (uba::CreateDirectoryW(dir))
+		{
+			alreadyExists = false;
+			return true;
+		}
+		lastError = GetLastError();
+		if (lastError == ERROR_ALREADY_EXISTS)
+		{
+			alreadyExists = true;
+			return true;
+		}
+		return logger.Error(TC("Failed to create directory %s (%s)"), dir, LastErrorToText(lastError).data);
 	}
 
 	void DirectoryCache::Clear()
@@ -1027,6 +1057,19 @@ namespace uba
 			out.Append(isWindowsArm ? TC("arm64") : TC("x64")).Append(PathSeparator);
 		return true;
 	};
+
+	Function<void(u32)> g_systemErrorCallback;
+
+	void ReportSystemError(u32 error)
+	{
+		if (g_systemErrorCallback)
+			g_systemErrorCallback(error);
+	}
+
+	void SetSystemErrorCallback(const Function<void(u32)>& callback)
+	{
+		g_systemErrorCallback = callback;
+	}
 
 	VolumeCache::~VolumeCache()
 	{

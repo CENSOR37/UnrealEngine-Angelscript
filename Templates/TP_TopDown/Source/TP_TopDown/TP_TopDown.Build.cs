@@ -19,7 +19,8 @@ public class TP_TopDown : ModuleRules
 			"StateTreeModule",
 			"GameplayStateTreeModule",
 			"Niagara",
-			"UMG"
+			"UMG",
+			"Slate"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] { });
@@ -27,8 +28,11 @@ public class TP_TopDown : ModuleRules
 		PublicIncludePaths.AddRange(new string[] {
 			"TP_TopDown",
 			"TP_TopDown/Variant_Strategy",
+			"TP_TopDown/Variant_Strategy/UI",
 			"TP_TopDown/Variant_TwinStick",
-			"TP_TopDown/Variant_TwinStick/AI"
+			"TP_TopDown/Variant_TwinStick/AI",
+			"TP_TopDown/Variant_TwinStick/Gameplay",
+			"TP_TopDown/Variant_TwinStick/UI"
 		});
 
 		// Uncomment if you are using Slate UI

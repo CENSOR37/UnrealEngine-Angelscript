@@ -29,6 +29,9 @@ namespace UE::Private
 		return InControlRig ? NotifyingRigs.Contains(InControlRig) : false;
 	}
 
+	// only allow notification from one thread at a time
+	FCriticalSection NotificationLock;
+	
 	struct FControlPoseChangedNotifier
 	{
 		FControlPoseChangedNotifier(const URigHierarchy* InHierarchy, const FRigControlElement* InControl, const USceneComponent* InComponent)
@@ -62,6 +65,21 @@ namespace UE::Private
 		const USceneComponent* Component = nullptr;
 		int32 PoseVersion = INDEX_NONE;
 	};
+
+	void FixModularRigControlName(UControlRig* InControlRig, UTransformableControlHandle* InOutHandle)
+	{
+		if (UModularRig* ModularRig = Cast<UModularRig>(InControlRig))
+		{
+			if (const FRigControlElement* Control = ModularRig->FindControl(InOutHandle->ControlName))
+			{
+				const FName& ControlName = Control->GetFName();
+				if (ControlName != InOutHandle->ControlName)
+				{
+					InOutHandle->ControlName = ControlName;
+				}
+			}
+		}
+	}
 }
 
 /**
@@ -556,6 +574,8 @@ void UTransformableControlHandle::RegisterDelegates()
 	
 	if (ControlRig.IsValid())
 	{
+		UE::Private::FixModularRigControlName(ControlRig.Get(), this);
+		
 		if (URigHierarchy* Hierarchy = ControlRig->GetHierarchy())
 		{
 			Hierarchy->OnModified().AddUObject(this, &UTransformableControlHandle::OnHierarchyModified);
@@ -596,6 +616,11 @@ void UTransformableControlHandle::OnHierarchyModified(
 
 	switch (InNotif)
 	{
+		case ERigHierarchyNotification::ElementAdded:
+		{
+			UE::Private::FixModularRigControlName(ControlRig.Get(), this);
+			break;
+		}
 		case ERigHierarchyNotification::ElementRemoved:
 		{
 			// FIXME this leaves the constraint invalid as the element won't exist anymore
@@ -642,7 +667,10 @@ void UTransformableControlHandle::OnControlModified(
 			EHandleEvent::GlobalTransformUpdated : EHandleEvent::LocalTransformUpdated;
 
 		if (InControl->GetFName() == ControlName)
-		{	// if that handle is wrapping InControl
+		{
+			FScopeLock ScopeLock(&UE::Private::NotificationLock);
+			
+			// if that handle is wrapping InControl
 			if (InContext.bConstraintUpdate)
 			{
 				GetEvaluationBinding().bPendingFlush = true;
@@ -667,6 +695,8 @@ void UTransformableControlHandle::OnControlModified(
 			// the control being modified is not the one wrapped by this handle 
 			if (const FRigControlElement* Control = ControlRig->FindControl(ControlName))
 			{
+				FScopeLock ScopeLock(&UE::Private::NotificationLock);
+			
 				if (InContext.bConstraintUpdate)
 				{
 					GetEvaluationBinding().bPendingFlush = true;

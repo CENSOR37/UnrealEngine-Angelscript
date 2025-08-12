@@ -16,6 +16,7 @@ namespace uba
 	VARIABLE_MEM(ReaderWriterLock, g_communicationLock);
 	VARIABLE_MEM(StringBuffer<256>, g_logName);
 	VARIABLE_MEM(StringBuffer<512>, g_virtualWorkingDir);
+	VARIABLE_MEM(StringBuffer<256>, g_exeDir);
 	VARIABLE_MEM(StringBuffer<128>, g_systemRoot);
 	VARIABLE_MEM(StringBuffer<128>, g_systemTemp);
 	VARIABLE_MEM(MemoryBlock, g_memoryBlock);
@@ -41,6 +42,7 @@ namespace uba
 		g_communicationLockMem.Create();
 		g_logNameMem.Create();
 		g_virtualWorkingDirMem.Create();
+		g_exeDirMem.Create();
 		g_systemRootMem.Create();
 		g_systemTempMem.Create();
 
@@ -53,7 +55,7 @@ namespace uba
 
 #if UBA_DEBUG_LOG_ENABLED
 	FileHandle g_debugFile = InvalidFileHandle;
-	void WriteDebug(const char* str, u32 strLen);
+	void WriteDebug(const void* data, u32 dataLen);
 	constexpr const char g_emptyString[] = "                                                     ";
 	constexpr const char* g_emptyStringEnd = ((const char*)g_emptyString) + sizeof_array(g_emptyString) - 1;
 	thread_local StringBuffer<LogBufSize> t_a;
@@ -264,6 +266,52 @@ namespace uba
 		return false;
 	}
 
+	void LogHeader(StringView cmdLine)
+	{
+		#if UBA_DEBUG_LOG_ENABLED
+		if (g_debugFile == InvalidFileHandle)
+			return;
+		FlushDebug();
+		WriteDebugLog(TC("ProcessId: %u"), g_processId);
+		WriteDebug("CmdLine: ", 9);
+
+		#if PLATFORM_WINDOWS
+		u32 left = cmdLine.count;
+		const tchar* read = cmdLine.data;
+		while (left)
+		{
+			char buf[1024];
+			u32 written = 0;
+			while (*read && written < sizeof(buf))
+				buf[written++] = (char)*read++;
+			WriteDebug(buf, written);
+			left -= written;
+		}
+		#else
+		WriteDebug(cmdLine.data, cmdLine.count*sizeof(tchar));
+		#endif
+
+		WriteDebug("\n", 1);
+		WriteDebugLog(TC("WorkingDir: %s"), g_virtualWorkingDir.data);
+		WriteDebugLog(TC("ExeDir: %s"), g_virtualApplicationDir.data);
+		WriteDebugLog(TC("ExeDir (actual): %s"), g_exeDir.data);
+		WriteDebugLog(TC("SystemTemp: %s"), g_systemTemp.data);
+		WriteDebugLog(TC("Rules: %u (%u)"), g_rules->index, GetApplicationRules()[g_rules->index].hash);
+		if (g_runningRemote)
+		{
+			StringBuffer<256> computerName;
+			GetComputerNameW(computerName);
+			WriteDebugLog(TC("Remote: %s"), computerName.data);
+		}
+		static u32 reuseCounter;
+		if (reuseCounter)
+			WriteDebugLog(TC("ProcessReuseIndex: %u"), reuseCounter);
+		++reuseCounter;
+		WriteDebugLog(TC(""));
+		FlushDebug();
+		#endif
+	}
+
 	void LogVfsInfo()
 	{
 		for (u32 i=0; i!=g_vfsEntryCount; ++i)
@@ -402,11 +450,10 @@ namespace uba
 	#endif
 
 
-	const tchar* Shared_GetFileAttributes(FileAttributes& outAttr, const tchar* fileName, bool checkIfDir)
+	const tchar* Shared_GetFileAttributes(FileAttributes& outAttr, StringView fileName, bool checkIfDir)
 	{
 		StringBuffer<MaxPath> fileNameForKey;
 		fileNameForKey.Append(fileName);
-		StringView fileNameView(fileName, fileNameForKey.count);
 		if (CaseInsensitiveFs)
 			fileNameForKey.MakeLower();
 
@@ -416,178 +463,150 @@ namespace uba
 
 		memset(&outAttr.data, 0, sizeof(outAttr.data));
 
-		bool keepInMemory = KeepInMemory(fileNameView, false);
-		if (keepInMemory)
-		{
-			SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
-			auto it = g_mappedFileTable.m_lookup.find(fileNameKey);
-			if (it == g_mappedFileTable.m_lookup.end() || it->second.deleted)
-			{
-				if (StartsWith(fileName, g_systemTemp.data))
-				{
-					outAttr.useCache = false;
-					return fileName;
-				}
-				outAttr.useCache = true;
-				outAttr.exists = false;
-				outAttr.lastError = ErrorFileNotFound;
-			}
-			else
-			{
-				outAttr.useCache = true;
-				outAttr.exists = true;
-				outAttr.lastError = ErrorSuccess;
-#if PLATFORM_WINDOWS
-				LARGE_INTEGER li = ToLargeInteger(it->second.size);
-				outAttr.data.nFileSizeLow = li.LowPart;
-				outAttr.data.nFileSizeHigh = li.HighPart;
-				outAttr.data.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-#else
-				UBA_ASSERT(false);
-#endif
-				// TODO: Currently only used for waccess... need to implement below
-				//outAttr.data.ftLastWriteTime = ;
-				//outAttr.volumeSerial =
-				//outAttr.fileIndex = 
-			}
-		}
-#if PLATFORM_WINDOWS
-		else if (fileName[1] == ':' && fileName[3] == 0 && (ToLower(fileName[0]) == ToLower(g_virtualWorkingDir[0]) || ToLower(fileName[0]) == g_systemRoot[0]))
+		bool foundMapping = false;
+		u64 fileSize = InvalidValue;
+
+		#if PLATFORM_WINDOWS
+		if (fileName[1] == ':' && fileName[3] == 0 && (ToLower(fileName[0]) == ToLower(g_virtualWorkingDir[0]) || ToLower(fileName[0]) == g_systemRoot[0]))
 		{
 			// This is the root of the drive.. let's just return it as a directory
 			outAttr.useCache = true;
 			outAttr.exists = true;
 			outAttr.lastError = ErrorSuccess;
 			outAttr.data.dwFileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+			return fileName.data;
 		}
-#else
-		//else if (StartsWith(fileName, g_applicationDir))
-		//{
-		//	outAttr.useCache = false;
-		//	return fileName;
-		//}
-#endif
-		else if (g_allowDirectoryCache)
+		#endif
+
 		{
-			bool isInsideSystemTemp = StartsWith(fileName, g_systemTemp.data);
-			// This is an optimization where we populate directory table and use that to figure out if file exists or not..
-			// .. in msvc's case it doesn't matter much because these tables are already up to date when msvc use CreateFile.
-			// .. clang otoh is using CreateFile with tooons of different paths trying to open files.. in remote worker case this becomes super expensive
-			if (!isInsideSystemTemp) // We need to skip SystemTemp.. lots of stuff going on there.
+			SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
+			auto it = g_mappedFileTable.m_lookup.find(fileNameKey);
+			if (it != g_mappedFileTable.m_lookup.end())
 			{
-				u32 dirTableOffset = Rpc_GetEntryOffset(fileNameKey, fileName, fileNameForKey.count, checkIfDir);
+				FileInfo& fi = it->second;
 
-				if (dirTableOffset == ~u32(0))
+				if (fi.deleted)
 				{
-					// This could be a newly written file but process has not fetched latest directory table
-					SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
-					auto findIt = g_mappedFileTable.m_lookup.find(fileNameKey);
-					if (findIt != g_mappedFileTable.m_lookup.end() && !findIt->second.deleted)
-					{
-						outAttr.exists = true;
-						outAttr.lastError = ErrorSuccess;
-						outAttr.useCache = false;
-
-						if (g_runningRemote)
-						{
-							FileInfo& info = findIt->second;
-							outAttr.useCache = true;
-
-							// TODO: This is missing lots of information..
-#if PLATFORM_WINDOWS
-							LARGE_INTEGER li = ToLargeInteger(info.size);
-							outAttr.data.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
-							outAttr.data.nFileSizeLow = li.LowPart;
-							outAttr.data.nFileSizeHigh = li.HighPart;
-#else
-							outAttr.data.st_mode = (mode_t)(S_IFREG | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
-							outAttr.data.st_size = info.size;
-#endif
-						}
-
-						return findIt->second.name;
-					}
-
+					//if (isInsideSystemTemp)
+					//{
+					//	outAttr.useCache = false;
+					//	return fileName.data;
+					//}
 					outAttr.useCache = true;
 					outAttr.exists = false;
 					outAttr.lastError = ErrorFileNotFound;
+					return fileName.data;
 				}
-				else
-				{
-					DirectoryTable::EntryInformation info;
-					g_directoryTable.GetEntryInformation(info, dirTableOffset);
 
-					if (info.attributes)
-					{
-						u64 fileSize = info.size;
-
-						// Could be compressed and then directory table size is wrong
-						if (CouldBeCompressedFile(fileNameView))
-						{
-							SCOPED_READ_LOCK(g_mappedFileTable.m_lookupLock, lock);
-							auto findIt = g_mappedFileTable.m_lookup.find(fileNameKey);
-							if (findIt == g_mappedFileTable.m_lookup.end())
-							{
-								// If file is output file we accept wrong size because size is not supposed to be used anyway.
-								// We don't want to trigger unnecessary download/decompress of file
-								if (!g_rules->IsOutputFile(fileNameView))
-								{
-									StringBuffer<> temp;
-									u32 closeId;
-									Rpc_CreateFileW(fileNameView, fileNameKey, AccessFlag_Read, temp.data, temp.capacity, fileSize, closeId, false);
-								}
-							}
-							else
-							{
-								UBA_ASSERT(!findIt->second.deleted);
-								fileSize = findIt->second.size;
-							}
-						}
-
-						outAttr.useCache = true;
-						outAttr.exists = true;
-						outAttr.lastError = ErrorSuccess;
-
-						UBA_ASSERT(info.fileIndex);
-						outAttr.fileIndex = info.fileIndex;
-						outAttr.volumeSerial = info.volumeSerial;
+				// TODO: need to implement
+				//outAttr.data.ftLastWriteTime = ;
+				//outAttr.volumeSerial =
+				//outAttr.fileIndex = 
 
 #if PLATFORM_WINDOWS
-						LARGE_INTEGER li = ToLargeInteger(fileSize);
-						outAttr.data.dwFileAttributes = info.attributes;
-						outAttr.data.nFileSizeLow = li.LowPart;
-						outAttr.data.nFileSizeHigh = li.HighPart;
-						(u64&)outAttr.data.ftCreationTime = info.lastWrite;
-						(u64&)outAttr.data.ftLastAccessTime = info.lastWrite;
-						(u64&)outAttr.data.ftLastWriteTime = info.lastWrite;
+				foundMapping = true;
+				fileSize = fi.size;
+				outAttr.useCache = true;
+				outAttr.exists = true;
+				outAttr.lastError = ErrorSuccess;
+				LARGE_INTEGER li = ToLargeInteger(fileSize);
+				outAttr.data.nFileSizeLow = li.LowPart;
+				outAttr.data.nFileSizeHigh = li.HighPart;
+				outAttr.data.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+				if (fi.created)
+					return fileName.data;
+				// We can't exit here because we need fileIndex and volume serial among other things.
+				// TODO: make sure fi.created is correct on windows everywhere. CopyFile/MoveFile should probably set this in certain conditions
 #else
-						outAttr.data.st_mtimespec = ToTimeSpec(info.lastWrite);
-						outAttr.data.st_mode = (mode_t)info.attributes;
-						outAttr.data.st_dev = info.volumeSerial;
-						outAttr.data.st_ino = info.fileIndex;
-						outAttr.data.st_size = fileSize;
-#endif
-					}
-					else
-					{
-						// File used to exist but was deleted
-						outAttr.useCache = true;
-						outAttr.exists = false;
-						outAttr.lastError = ErrorFileNotFound;
-					}
+				if (fi.created)
+				{
+					outAttr.useCache = true;
+					outAttr.exists = true;
+					outAttr.lastError = ErrorSuccess;
+					outAttr.data.st_mode = (mode_t)(S_IFREG | S_IRUSR | S_IWUSR | S_IRGRP | S_IROTH);
+					outAttr.data.st_size = fi.size;
+					return fileName.data;
 				}
-			}
-			else
-			{
-				outAttr.useCache = false;
-				return fileName;
+#endif
 			}
 		}
-		else
+
+		if (!g_allowDirectoryCache || fileName.StartsWith(g_systemTemp.data)) // We need to skip SystemTemp.. lots of stuff going on there.
 		{
+			if (foundMapping)
+				return fileName.data;
 			outAttr.useCache = false;
-			return fileName;
+			return fileName.data;
 		}
+
+		// This is an optimization where we populate directory table and use that to figure out if file exists or not..
+		// .. in msvc's case it doesn't matter much because these tables are already up to date when msvc use CreateFile.
+		// .. clang otoh is using CreateFile with tooons of different paths trying to open files.. in remote worker case this becomes super expensive
+		u32 dirTableOffset = Rpc_GetEntryOffset(fileNameKey, fileName, checkIfDir);
+
+		if (dirTableOffset == ~u32(0))
+		{
+			if (foundMapping)
+				return fileName.data;
+			outAttr.useCache = true;
+			outAttr.exists = false;
+			outAttr.lastError = ErrorFileNotFound;
+			return fileName.data;
+		}
+
+		DirectoryTable::EntryInformation info;
+		g_directoryTable.GetEntryInformation(info, dirTableOffset);
+
+		if (!info.attributes)
+		{
+			if (foundMapping)
+				return fileName.data;
+			// File used to exist but was deleted
+			outAttr.useCache = true;
+			outAttr.exists = false;
+			outAttr.lastError = ErrorFileNotFound;
+			return fileName.data;
+		}
+
+		if (fileSize == InvalidValue)
+			fileSize = info.size;
+
+		// Could be compressed and then directory table size is wrong
+		if (CouldBeCompressedFile(fileName))
+		{
+			// If file is output file we accept wrong size because size is not supposed to be used anyway.
+			// We don't want to trigger unnecessary download/decompress of file
+			if (!g_rules->IsOutputFile(fileName, g_systemTemp))
+			{
+				StringBuffer<> temp;
+				u32 closeId;
+				Rpc_CreateFileW(fileName, fileNameKey, AccessFlag_Read, temp.data, temp.capacity, fileSize, closeId, false);
+			}
+		}
+
+		outAttr.useCache = true;
+		outAttr.exists = true;
+		outAttr.lastError = ErrorSuccess;
+
+		UBA_ASSERT(info.fileIndex);
+		outAttr.fileIndex = info.fileIndex;
+		outAttr.volumeSerial = info.volumeSerial;
+
+#if PLATFORM_WINDOWS
+		LARGE_INTEGER li = ToLargeInteger(fileSize);
+		outAttr.data.dwFileAttributes = info.attributes;
+		outAttr.data.nFileSizeLow = li.LowPart;
+		outAttr.data.nFileSizeHigh = li.HighPart;
+		(u64&)outAttr.data.ftCreationTime = info.lastWrite;
+		(u64&)outAttr.data.ftLastAccessTime = info.lastWrite;
+		(u64&)outAttr.data.ftLastWriteTime = info.lastWrite;
+#else
+		outAttr.data.st_mtimespec = ToTimeSpec(info.lastWrite);
+		outAttr.data.st_mode = (mode_t)info.attributes;
+		outAttr.data.st_dev = info.volumeSerial;
+		outAttr.data.st_ino = info.fileIndex;
+		outAttr.data.st_size = fileSize;
+#endif
 
 #if 0//UBA_DEBUG_VALIDATE
 		if (g_validateFileAccess && !keepInMemory)
@@ -598,20 +617,20 @@ namespace uba
 			BOOL res = True_GetFileAttributesExW(fileName, GetFileExInfoStandard, &validate); (void)res;
 			if (outAttr.exists)
 			{
-				UBA_ASSERTF(res != 0, L"File %ls exists even though uba claims it is not..", fileName);
+				UBA_ASSERTF(res != 0, L"File %ls exists even though uba claims it is not..", fileName.data);
 				if (validate.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-					UBA_ASSERTF((outAttr.data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY), L"File attributes are wrong for %ls", fileName);
+					UBA_ASSERTF((outAttr.data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY), L"File attributes are wrong for %ls", fileName.data);
 				else
 				{
 					validate.ftCreationTime = outAttr.data.ftCreationTime; // Creation time is not really important
 					validate.ftLastAccessTime = outAttr.data.ftLastAccessTime; // Access time is not really important
 					validate.ftLastWriteTime = outAttr.data.ftLastWriteTime; // Write time is important, revisit this
-					UBA_ASSERTF(memcmp(&validate, &outAttr.data, sizeof(WIN32_FILE_ATTRIBUTE_DATA)) == 0, L"File %ls is not up-to-date in cache", fileName);
+					UBA_ASSERTF(memcmp(&validate, &outAttr.data, sizeof(WIN32_FILE_ATTRIBUTE_DATA)) == 0, L"File %ls is not up-to-date in cache", fileName.data);
 				}
 			}
 			else
 			{
-				UBA_ASSERTF(res == 0, L"Can't find file %ls but validation checked that it is there", fileName); // This means most likely that Uba did not update attribute table for added files.
+				UBA_ASSERTF(res == 0, L"Can't find file %ls but validation checked that it is there", fileName.data); // This means most likely that Uba did not update attribute table for added files.
 				DWORD lastError2 = GetLastError();
 				if (lastError2 == ERROR_PATH_NOT_FOUND || lastError2 == ERROR_INVALID_NAME)
 					lastError2 = ERROR_FILE_NOT_FOUND;
@@ -619,6 +638,6 @@ namespace uba
 			}
 		}
 #endif
-		return fileName;
+		return fileName.data;
 	}
 }

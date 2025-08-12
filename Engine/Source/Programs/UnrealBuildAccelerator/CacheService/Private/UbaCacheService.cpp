@@ -3,6 +3,7 @@
 #include "UbaCacheServer.h"
 #include "UbaApplication.h"
 #include "UbaConfig.h"
+#include "UbaCrypto.h"
 #include "UbaDirectoryIterator.h"
 #include "UbaFile.h"
 #include "UbaHttpServer.h"
@@ -57,6 +58,7 @@ namespace uba
 		logger.Info(TC("  -expiration=<seconds>   Time until unused cache entries get deleted. Defaults to %s (%u seconds)"), TimeToText(MsToTime(DefaultExpiration*1000)).str, DefaultExpiration);
 		logger.Info(TC("  -config=<file>          Config file that contains options for various systems"));
 		logger.Info(TC("  -http=<port>            If set, a http server will be started and listen on <port>"));
+		logger.Info(TC("  -httpcrypto=<crypto>    If set, all provided keys will be decrypted using this key."));
 		logger.Info(TC("  -fullmaintenance        Force a full maintenance"));
 		logger.Info(TC("  -nomaintenance          Skip all maintenance"));
 		logger.Info(TC("  -crash                  Force a crash (for testing)"));
@@ -68,6 +70,7 @@ namespace uba
 #endif
 		logger.Info(TC(" Example of how to register crypto key to cache server (when -http=80 is provided)"));
 		logger.Info(TC("   curl http://localhost/addcrypto?3f58aa57466db9999213456789123445"));
+		logger.Info(TC("   curl http://localhost/addsession?crypto=3f58aa57466db9999213456789123445,readonly=true,expiration=60"));
 		logger.Info(TC(""));
 		return false;
 	}
@@ -113,6 +116,7 @@ namespace uba
 		float storageCapacityGb = float(DefaultCapacityGb);
 		StringBuffer<256> workDir;
 		StringBuffer<128> listenIp;
+		Vector<CryptoKey> httpCryptos;
 		u16 port = DefaultCachePort;
 		u16 httpPort = 0;
 		bool quiet = false;
@@ -122,6 +126,7 @@ namespace uba
 		bool allowSave = true;
 		bool signalHandlerEnabled = true;
 		bool shouldCrash = false;
+		bool requiresCrypto = false;
 		u32 expirationTimeSeconds = DefaultExpiration;
 		u32 maxWorkerCount = DefaultWorkerCount;
 		u32 reportIntervalSeconds = DefaultReportIntervalSeconds;
@@ -182,6 +187,20 @@ namespace uba
 			{
 				if (!value.Parse(httpPort))
 					httpPort = 80;
+				requiresCrypto = true; // We force crypto connections when enabling http since http is only used to add crypto keys right now
+			}
+			else if (name.Equals(TCV("-httpcrypto")))
+			{
+				if (value.count != 32)
+					return PrintHelp(TC("Invalid number of characters in crypto string. Should be 32"));
+				u8 crypto[16];
+				((u64*)crypto)[0] = StringToValue(value.data, 16);
+				((u64*)crypto)[1] = StringToValue(value.data + 16, 16);
+				LoggerWithWriter tempLogger(g_consoleLogWriter, TC(""));
+				CryptoKey key = Crypto::CreateKey(tempLogger, crypto);
+				if (key == InvalidCryptoKey)
+					return PrintHelp(TC("Failed to create http crypto key"));
+				httpCryptos.emplace_back(key);
 			}
 			else if (name.Equals(TCV("-fullmaintenance")))
 			{
@@ -479,24 +498,86 @@ namespace uba
 
 		if (httpPort)
 		{
-			httpServer.AddCommandHandler([&](const tchar* command, tchar* arguments)
+			httpServer.AddCommandHandler([&](StringView command, StringBufferBase& arguments)
 				{
-					if (!Equals(command, TC("addcrypto")))
-						return "Unknown command ('addcrypto' only available)";
-					u64 expirationSeconds = 60;
-					if (tchar* comma  = TStrchr(arguments, ','))
-					{
-						*comma = 0;
-						if (!Parse(expirationSeconds, comma+1, TStrlen(comma+1)))
-							return "Failed to parse expiration seconds";
-					}
-
 					u8 crypto128Data[16];
-					if (!CryptoFromString(crypto128Data, 16, arguments))
-						return "Failed to read crypto argument (Needs to be 32 characters long)";
-					u64 expirationTime = GetTime() + MsToTime(expirationSeconds*1000);
-					networkServer.RegisterCryptoKey(crypto128Data, expirationTime);
-					return (const char*)nullptr;
+					u64 expirationSeconds = 60;
+					u64 userData = 0;
+					auto registerCrypto = [&]()
+						{
+							u64 expirationTime = GetTime() + MsToTime(expirationSeconds*1000);
+							if (httpCryptos.empty())
+								networkServer.RegisterCryptoKey(crypto128Data, expirationTime, userData);
+							else
+							{
+								for (auto& crypto : httpCryptos)
+								{
+									u8 decryptedKey[16];
+									memcpy(decryptedKey, crypto128Data, 16);
+									Guid initVector;
+									if (!Crypto::Decrypt(logger, crypto, decryptedKey, 16, initVector))
+										return "Failed to decrypt key from http addcrypto";
+									networkServer.RegisterCryptoKey(decryptedKey, expirationTime, userData);
+								}
+							}
+							return (const char*)nullptr;
+						};
+
+
+					if (command.Equals(TCV("addcrypto")))
+					{
+						if (tchar* comma  = TStrchr(arguments.data, ','))
+						{
+							*comma = 0;
+							if (!Parse(expirationSeconds, comma+1, TStrlen(comma+1)))
+								return "Failed to parse expiration seconds";
+						}
+						if (!CryptoFromString(crypto128Data, 16, arguments.data))
+							return "Failed to read crypto argument (Needs to be 32 characters long)";
+						return registerCrypto();
+					}
+					if (command.Equals(TCV("addsession")))
+					{
+						tchar* argument = arguments.data;
+						while (true)
+						{
+							tchar* comma = TStrchr(argument, ',');
+							if (comma)
+								*comma = 0;
+
+							tchar* equalSign = TStrchr(argument, '=');
+							if (!equalSign)
+								return "Bad argument format";
+							*equalSign = 0;
+							tchar* value = equalSign + 1;
+
+							if (Equals(argument, TC("crypto")))
+							{
+								if (!CryptoFromString(crypto128Data, 16, value))
+									return "Failed to read crypto argument (Needs to be 32 characters long)";
+							}
+							else if (Equals(argument, TC("readonly")))
+							{
+								userData = (!Equals(value, TC("false")) && !Equals(value, TC("0"))) ? 1 : 0;
+							}
+							else if (Equals(argument, TC("expiration")))
+							{
+								if (!Parse(expirationSeconds, value, TStrlen(value+1)))
+									return "Failed to parse expiration seconds";
+							}
+							else
+							{
+								return "Unknown argument to addsession. (supports crypto,readonly and expiration)";
+							}
+
+							if (!comma)
+								break;
+							argument = comma + 1;
+						}
+						return registerCrypto();
+					}
+	
+					return "Unknown command (existing commands: addcrypto, addsession)";
 				});
 			httpServer.StartListen(httpPort);
 		}
@@ -505,7 +586,7 @@ namespace uba
 			auto stopListen = MakeGuard([&]() { networkBackend.StopListen(); });
 			auto stopServer = MakeGuard([&]() { networkServer.DisconnectClients(); });
 
-			if (!networkServer.StartListen(networkBackend, port, listenIp.data))
+			if (!networkServer.StartListen(networkBackend, port, listenIp.data, requiresCrypto))
 				return false;
 
 			u64 lastUpdateTime = GetTime();

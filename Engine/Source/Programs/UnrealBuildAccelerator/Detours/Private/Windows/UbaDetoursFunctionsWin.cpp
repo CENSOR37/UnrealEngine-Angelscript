@@ -71,18 +71,19 @@ constexpr int StdOutFd = -2;
 #if UBA_DEBUG_LOG_ENABLED
 bool g_debugFileFlushOnWrite = false;
 
-void WriteDebug(const char* s, u32 strLen)
+void WriteDebug(const void* data, u32 dataLen)
 {
-	DWORD toWrite = (DWORD)strLen;
+	auto readMem = (const u8*)data;
+	DWORD toWrite = (DWORD)dataLen;
 	DWORD lastError = GetLastError();
 	while (true)
 	{
 		DWORD written;
-		if (True_WriteFile((HANDLE)g_debugFile, s, toWrite, &written, NULL))
+		if (True_WriteFile((HANDLE)g_debugFile, readMem, toWrite, &written, NULL))
 			break;
 		if (GetLastError() != ERROR_IO_PENDING)
 			break;// ExitProcess(1340); // During shutdown this might actually cause error and we just ignore that and break out
-		s += written;
+		readMem += written;
 		toWrite -= written;
 	}
 	if (g_debugFileFlushOnWrite)
@@ -113,11 +114,6 @@ bool g_isDetachedProcess;
 bool g_isRunningWine;
 int g_uiLanguage;
 u32 g_processId;
-
-StringBuffer<256> g_exeDir;
-
-const wchar_t* g_virtualCommandLineW;
-char* g_virtualCommandLineA;
 
 constexpr u32 TrackInputsMemCapacity = 512 * 1024;
 u8* g_trackInputsMem;
@@ -547,7 +543,6 @@ const wchar_t* HandleToName(HANDLE handle)
 }
 
 
-bool NeedsSharedMemory(const wchar_t* file) { return g_allowKeepFilesInMemory && g_rules->NeedsSharedMemory(file); }
 u64 FileTypeMaxSize(const StringBufferBase& file, bool isSystemOrTempFile) { return g_rules->FileTypeMaxSize(file, isSystemOrTempFile); }
 
 bool EnsureMapped(DetouredHandle& handle, DWORD dwFileOffsetHigh = 0, DWORD dwFileOffsetLow = 0, SIZE_T numberOfBytesToMap = 0, void* baseAddress = nullptr)
@@ -670,6 +665,12 @@ void SendExitMessage(DWORD exitCode, u64 startTime)
 
 	if (g_consoleStringIndex)
 		Shared_WriteConsole(L"\n", 1, 0);
+
+	#if TRACK_UCRT_ALLOC_ENABLED
+	StringBuffer<256> str;
+	str.Appendf(L"Alloc: %llu Realloc: %llu Free: %llu\n", g_allocCount.load(), g_reallocCount.load(), g_freeCount.load());
+	Shared_WriteConsole(str.data, str.count, 0);
+	#endif
 
 	if (g_trackInputsMem)
 		SendInput();
@@ -1002,8 +1003,6 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		g_stdHandle[2] = makeDetouredHandle(new DetouredHandle(HandleType_StdIn)); // STD_IN
 	}
 
-	g_processId = payload.processId;
-
 	if (payload.trackInputs)
 		g_trackInputsMem = (u8*)g_memoryBlock.Allocate(TrackInputsMemCapacity, 1, L"TrackInputs");
 	
@@ -1029,6 +1028,7 @@ void Init(const DetoursPayload& payload, u64 startTime)
 		writer.Flush();
 		BinaryReader reader;
 
+		g_processId = reader.ReadU32();
 		g_echoOn = reader.ReadBool();
 		g_isChild = reader.ReadBool();
 
@@ -1067,52 +1067,11 @@ void Init(const DetoursPayload& payload, u64 startTime)
 			FatalError(4444, L"What the heck: %s (%s)", g_virtualApplication.data, applicationBuffer.data);
 	}
 
-	const wchar_t* cmdLine = True_GetCommandLineW();
-
-	const wchar_t* exePos;
-	if (g_runningRemote && Contains(cmdLine, g_exeDir.data, true, &exePos))
-	{
-		StringBuffer<> buf;
-		buf.Append(cmdLine, exePos - cmdLine);
-		buf.Append(g_virtualApplicationDir);
-		TString realCmdLine(buf.data);
-		realCmdLine += (cmdLine + g_exeDir.count);
-		g_virtualCommandLineW = g_memoryBlock.Strdup(realCmdLine).data;
-	}
-	//else
-	//	g_virtualCommandLineW = g_memoryBlock.Strdup(cmdLine);
-
-	if (g_virtualCommandLineW)
-	{
-		u64 len = wcslen(g_virtualCommandLineW);
-		g_virtualCommandLineA = (char*)g_memoryBlock.Allocate(len + 1, 1, L"");
-		size_t res;
-		wcstombs_s(&res, g_virtualCommandLineA, len + 1, g_virtualCommandLineW, len);
-	}
-
 	#if UBA_DEBUG_LOG_ENABLED
 	if (isLogging())
 	{
-		u64 cmdLineLen = wcslen(cmdLine);
-		wchar_t temp[LogBufSize - 10];
-		if (cmdLineLen > sizeof_array(temp))
-		{
-			memcpy(temp, cmdLine, sizeof(temp));
-			temp[sizeof_array(temp)-1] = 0;
-			cmdLine = temp;
-		}
-		DEBUG_LOG(L"ProcessId: %u", payload.processId);
-		DEBUG_LOG(L"Cmdline: %ls", cmdLine);
-		DEBUG_LOG(L"WorkingDir: %ls", g_virtualWorkingDir.data);
-		DEBUG_LOG(L"ExeDir: %ls", g_virtualApplicationDir.data);
-		DEBUG_LOG(L"ExeDir (true): %ls", g_exeDir.data);
-		DEBUG_LOG(L"Rules: %u (%u)", g_rules->index, GetApplicationRules()[g_rules->index].hash);
-		if (g_runningRemote)
-		{
-			StringBuffer<256> computerName;
-			GetComputerNameW(computerName);
-			DEBUG_LOG(L"Remote: %s", computerName.data);
-		}
+		StringView sv(ToView(True_GetCommandLineW()));
+		LogHeader(sv);
 		LogVfsInfo();
 	}
 	#endif
@@ -1278,6 +1237,7 @@ extern "C"
 			CloseHandle(debugFile);
 			debugFile = CreateFileW(g_logName.data, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 			g_debugFile = (FileHandle)(u64)debugFile;
+			LogHeader(ToView(outArguments));
 			#endif
 		}
 

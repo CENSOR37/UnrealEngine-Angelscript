@@ -120,6 +120,9 @@ namespace uba
 		logger.Info(TC("  -killtcphogs            If failing to bind listen socket UbaAgent will attempt to kill processes holding it and then retry"));
 		logger.Info(TC("  -populateCasFromXcodeVersion=<version>   Prepopulate cas database with files from local xcode installation that matches the version."));
 		logger.Info(TC("  -populateCasFromAllXcodes   Prepopulate cas database with files from local xcode installation that matches the version."));
+		#elif PLATFORM_WINDOWS
+		logger.Info(TC("  -useOverlappedSend      Enable/Disable overlapped send for tcp"));
+		logger.Info(TC("  -useIocp[=workerCount]  Enable/Disable iocp for tcp. Defaults to 4 workers is not set"));
 		#endif
 		logger.Info(TC(""));
 		return false;
@@ -371,6 +374,8 @@ namespace uba
 		bool printSummary = false;
 		bool killRandom = false;
 		bool useCrawler = false;
+		bool useOverlappedSend = true;
+		u32 iocpWorkerCount = 0;
 		bool downloadDetoursLib = true;
 		bool useExceptionHandler = true;
 		bool resendCas = false;
@@ -398,10 +403,10 @@ namespace uba
 			StringBuffer<> name;
 			StringBuffer<> value;
 
-			auto parseValue = [&](auto& out)
+			auto parseValue = [&](auto& out, bool allowEmpty = false)
 				{
 					if (value.IsEmpty())
-						return PrintHelp(StringBuffer().Appendf(TC("%s needs a value"), name.data).data);
+						return allowEmpty ? true : PrintHelp(StringBuffer().Appendf(TC("%s needs a value"), name.data).data);
 					if (!ExpandEnvironmentVariables(value, PrintHelp))
 						return false;
 					std::decay_t<decltype(out)> temp;
@@ -602,6 +607,19 @@ namespace uba
 			{
 				useCrawler = true;
 			}
+			#if PLATFORM_WINDOWS
+			else if (name.Equals(TCV("-useOverlappedSend")))
+			{
+				if (!parseValue(useOverlappedSend, true))
+					return false;
+			}
+			else if (name.Equals(TCV("-useIocp")))
+			{
+				iocpWorkerCount = 4;
+				if (!parseValue(iocpWorkerCount, true))
+					return false;
+			}
+			#endif
 			else if (name.Equals(TCV("-memwait")))
 			{
 				if (!parseValue(memWaitLoadPercent))
@@ -709,6 +727,8 @@ namespace uba
 				return PrintHelp(msg.data);
 			}
 		}
+
+		InitMemory();
 
 		if (useExceptionHandler)
 			AddExceptionHandler();
@@ -829,6 +849,10 @@ namespace uba
 			consoleTitle.Appendf(TC("UbaAgent v%s%s"), Version, dbgStr);
 			SetConsoleTitleW(consoleTitle.data);
 		}
+
+		// Uncomment to log winsock behavior in wine.. requires WINEDEBUG to be allowed though
+		//if (IsRunningWine())
+		//	SetEnvironmentVariable(TC("WINEDEBUG"), TC("+timestamp,+winsock"));
 #endif
 
 		u64 storageCapacity = u64(storageCapacityGb)*1000*1000*1000;
@@ -836,7 +860,8 @@ namespace uba
 		if (command.empty() && useStorage)
 		{
 			// Create a uba storage quickly just to fix non-graceful shutdowns
-			StorageCreateInfo info(g_rootDir.data, logWriter);
+			WorkManagerImpl workManager(maxProcessCount);
+			StorageCreateInfo info(g_rootDir.data, logWriter, workManager);
 			info.Apply(config);
 			info.rootDir = g_rootDir.data;
 			info.casCapacityBytes = storageCapacity;
@@ -1020,7 +1045,14 @@ namespace uba
 				networkBackend = new NetworkBackendQuic(logWriter);
 			else
 			#endif
-				networkBackend = new NetworkBackendTcp(logWriter);
+			{
+				NetworkBackendTcpCreateInfo info(logWriter);
+				info.useOverlappedSend = useOverlappedSend;
+				info.iocpWorkerCount = iocpWorkerCount;
+				//info.statusUpdateSeconds = 2;
+				networkBackend = new NetworkBackendTcp(info);
+			}
+
 			auto backendGuard = MakeGuard([networkBackend]() { delete networkBackend; });
 
 			NetworkClientCreateInfo ncci(logWriter);
@@ -1213,7 +1245,6 @@ namespace uba
 			storageInfo.storeCompressed = storeCompressed;
 			storageInfo.sendCompressed = sendCompressed;
 			storageInfo.resendCas = resendCas;
-			storageInfo.workManager = client;
 			storageInfo.getProxyBackendCallback = getProxyBackend;
 			storageInfo.getProxyBackendUserData = &backends;
 			storageInfo.allowProxy = allowProxy;
@@ -1286,12 +1317,17 @@ namespace uba
 						logLines[logLinesIndexPrev].clear();
 					}
 					return 0;
-				});
+				}, TC("UbaLogging"));
 
 			g_sessionClient = sessionClient;
 
+			u32 systemError = 0;
+			SetSystemErrorCallback([&](u32 error) { systemError = error; wakeupSessionWait.Set(); });
+
 			auto disconnectAndStopLoggingThread = MakeGuard([&]()
 			{
+				SetSystemErrorCallback({});
+
 				g_exitLock->Enter();
 				g_sessionClient = nullptr;
 				g_exitLock->Leave();
@@ -1325,10 +1361,6 @@ namespace uba
 				logger.Info(TC("Client session %s started"), sessionClient->GetId());
 			else
 				logger.Info(TC("----------- Session %s started -----------"), sessionClient->GetId());
-
-			#if 0 
-			u64 lastLogTime = GetTime();
-			#endif
 
 			u32 connectionCount = 1;
 
@@ -1386,6 +1418,12 @@ namespace uba
 					}
 				}
 
+				if (systemError)
+				{
+					isTerminating = true;
+					sessionClient->SetIsTerminating(TStrdup(LastErrorToText(systemError).data), 0); // Leak allocation
+				}
+
 				if (sessionClient->Wait(sessionWaitTimeout, &wakeupSessionWait))
 				{
 					// We got version mismatch and have the cas keys for the needed Agent/Detours binaries
@@ -1418,7 +1456,11 @@ namespace uba
 						else
 							newProcessCount = 1;
 
-						sessionClient->SetMaxProcessCount(newProcessCount);
+						if (sessionClient->GetMaxProcessCount() != newProcessCount)
+						{
+							logger.Info(TC("Changed max process count to %u"), newProcessCount);
+							sessionClient->SetMaxProcessCount(newProcessCount);
+						}
 					}
 				}
 				// This is an estimation based on tcp limitations (ack and sliding windows).
@@ -1443,19 +1485,6 @@ namespace uba
 							LoggerWithWriter(g_consoleLogWriter, TC("")).Info(TC("%s"), terminationReason.data);
 					}
 				}
-
-				#if 0 // Not needed anymore I think.. horde is now pinging in the background for itself
-				if (quiet)
-				{
-					u64 time = GetTime();
-					u64 timePast = time - lastLogTime;
-					if (TimeToMs(timePast) > 90 * 1000)
-					{
-						logger.Info(TC("Break the silence after %s (here to keep horde happy...). Agent active process count: %u"), TimeToText(timePast).str, sessionClient->GetActiveProcessCount());
-						lastLogTime = time;
-					}
-				}
-				#endif
 			}
 
 			disconnectAndStopLoggingThread.Execute();

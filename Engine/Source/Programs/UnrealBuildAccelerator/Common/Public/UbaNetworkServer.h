@@ -22,6 +22,7 @@ namespace uba
 		const Guid& GetUid() const;
 		u32 GetId() const;
 		bool GetName(StringBufferBase& out) const;
+		u64 GetCryptoUserData() const;
 		bool ShouldDisconnect() const;
 		void* internalData = nullptr;
 	};
@@ -57,7 +58,7 @@ namespace uba
 		void DisallowNewClients();	// Disallow new clients to connect but old clients can still create more connections
 		void DisconnectClients();	// Disconnect all active connections
 
-		bool RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime = ~u64(0));
+		bool RegisterCryptoKey(const u8* cryptoKey128, u64 expirationTime = ~u64(0), u64 cryptoUserData = 0);
 		void SetClientsConfig(const Config& config);
 
 		bool AddClient(NetworkBackend& backend, const tchar* ip, u16 port = DefaultPort, const u8* cryptoKey128 = nullptr); // Adds a client that server will create one or more connections to (note this will return before we know if it was a success or not)
@@ -85,6 +86,7 @@ namespace uba
 		virtual void AddWork(const WorkFunction& work, u32 count, const tchar* desc, const Color& color = ColorWork, bool highPriority = false) override final;
 		virtual void DoWork(u32 count = 1) override final;
 		virtual u32 GetWorkerCount() override final;
+		virtual bool FlushWork(u32 timeoutMs = 0) override final;
 
 		struct ClientStats
 		{
@@ -100,13 +102,15 @@ namespace uba
 		u32 GetClientCount();
 		u32 GetConnectionCount();
 		void GetClientStats(ClientStats& out, u32 clientId);
-		bool IsConnected(u32 clientId);
+		bool IsConnectedSlow(u32 clientId);
 		void ResetTotalStats();
 
 		bool DoAdditionalWork();
 
 		bool SendResponse(const MessageInfo& info, const u8* body, u32 bodySize);
 		bool SendKeepAlive();
+
+		void RemoveDisconnectedConnections();
 
 		class Worker;
 	private:
@@ -123,14 +127,13 @@ namespace uba
 		bool HandleSystemMessage(const ConnectionInfo& connectionInfo, u8 messageType, BinaryReader& reader, BinaryWriter& writer);
 		bool AddConnection(NetworkBackend& backend, void* backendConnection, const sockaddr& remoteSocketAddr, bool requiresCrypto, CryptoKey cryptoKey);
 
-		void RemoveDisconnectedConnections();
-
 		MutableLogger m_logger;
 
 		struct CryptoEntry
 		{
 			CryptoKey key;
 			u64 expirationTime;
+			u64 userData;
 		};
 		Futex m_cryptoKeysLock;
 		List<CryptoEntry> m_cryptoKeys;
@@ -184,18 +187,7 @@ namespace uba
 
 		Vector<char> m_clientsConfig;
 
-		struct Client
-		{
-		public:
-			Client(const Guid& uid_, u32 id_) : uid(uid_), id(id_) {}
-			Guid uid;
-			u32 id;
-			u32 queuedConnectionCount = 0;
-			Atomic<u32> refCount;
-			Atomic<u32> connectionCount;
-			Atomic<u64> sendBytes;
-			Atomic<u64> recvBytes;
-		};
+		struct Client;
 		ReaderWriterLock m_clientsLock;
 		UnorderedMap<u32, Client> m_clients;
 		u32 m_clientCounter = 0;

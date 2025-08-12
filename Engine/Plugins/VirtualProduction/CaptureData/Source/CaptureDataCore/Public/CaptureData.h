@@ -297,4 +297,5 @@ private:
 	FVerifyResult CalibrationContainsValidData() const;
 
 	void GetDefaultTimecodeInfo(FTimecode& OutTimecode, FFrameRate& OutFrameRate) const;
+	FString BuildAvailableCalibrationsString() const;
 };

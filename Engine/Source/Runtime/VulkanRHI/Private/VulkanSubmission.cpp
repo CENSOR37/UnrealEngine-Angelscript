@@ -14,6 +14,7 @@
 #include "HAL/Runnable.h"
 #include "HAL/RunnableThread.h"
 
+extern CORE_API bool GIsGPUCrashed;
 
 FVulkanPayload::~FVulkanPayload()
 {
@@ -426,6 +427,12 @@ bool FVulkanDynamicRHI::ProcessInterruptQueue()
 	{
 		bProgress |= Queue.ProcessInterruptQueue(0) > 0;
 	});
+
+	if (GIsGPUCrashed)
+	{
+		TerminateOnGPUCrash();
+	}
+
 	return bProgress;
 }
 
@@ -448,6 +455,7 @@ void FVulkanDynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
 		{
 			if (InterruptCS.TryLock())
 			{
+				TGuardValue<uint32> Guard(InterruptThreadID, FPlatformTLS::GetCurrentThreadId());
 				WaitAndProcessInterruptQueue();
 				InterruptCS.Unlock();
 			}
@@ -467,6 +475,7 @@ void FVulkanDynamicRHI::ProcessInterruptQueueUntil(FGraphEvent* GraphEvent)
 			bProgress = false;
 			if (InterruptCS.TryLock())
 			{
+				TGuardValue<uint32> Guard(InterruptThreadID, FPlatformTLS::GetCurrentThreadId());
 				bProgress = ProcessInterruptQueue();
 				InterruptCS.Unlock();
 			}
@@ -573,7 +582,14 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 		uint64 Result;
 		uint64 Availability;
 	};
+
 	static TArray<FQueryResult> TempResults;
+
+	// Fallback for devices without calibrated_timestamps (or with unexpected values from calibration)
+	static bool bBypassTiming = false;
+	static uint64 ReferenceCPUTimestamp = 0;
+	static uint64 ReferenceGPUTimestamp = 0;
+
 	for (TArray<FVulkanQueryPool*>& QueryPoolArray : Payload->QueryPools)
 	{
 		for (FVulkanQueryPool* QueryPool : QueryPoolArray)
@@ -586,17 +602,39 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 				TempResults.SetNumZeroed(QueryPool->GetMaxQueries());
 			}
 
-			const VkQueryResultFlags QueryFlags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT | VK_QUERY_RESULT_WAIT_BIT;
-			const VkResult Result = VulkanRHI::vkGetQueryPoolResults(
-				Device->GetInstanceHandle(),
-				QueryPool->GetHandle(),
-				0,
-				QueryPool->CurrentQueryCount,
-				TempResults.Num() * TempResults.GetTypeSize(),
-				(uint64_t*)TempResults.GetData(),
-				sizeof(FQueryResult),
-				QueryFlags);
-			VERIFYVULKANRESULT_EXPANDED(Result);
+			// Using VK_QUERY_RESULT_WAIT_BIT can cause infinite waits on some versions of Adreno if the device is lost, 
+			// regardless of spec saying it'll eventually return.  So create a loop which shouldn't be too costly since
+			// the fence was reached guarateeing that all these queries are done anyhow.
+			VkResult Result = VK_SUCCESS;
+			while (Result >= VK_SUCCESS)
+			{
+				const VkQueryResultFlags QueryFlags = VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WITH_AVAILABILITY_BIT;
+				Result = VulkanRHI::vkGetQueryPoolResults(
+					Device->GetInstanceHandle(),
+					QueryPool->GetHandle(),
+					0,
+					QueryPool->CurrentQueryCount,
+					TempResults.Num() * TempResults.GetTypeSize(),
+					(uint64_t*)TempResults.GetData(),
+					sizeof(FQueryResult),
+					QueryFlags);
+
+				if (Result == VK_SUCCESS)
+				{
+					break;
+				}
+				else if (GIsGPUCrashed)
+				{
+					// The GPU is crashed and we are the current interrupt thread, 
+					// terminate right away if we crashed since no more progress is possible
+					TerminateOnGPUCrash();
+				}
+				else
+				{
+					FPlatformProcess::SleepNoStats(0.005f);
+					VERIFYVULKANRESULT_EXPANDED(Result);
+				}
+			}
 
 			for (uint32 QueryIndex = 0; QueryIndex < QueryPool->CurrentQueryCount; ++QueryIndex)
 			{
@@ -611,12 +649,44 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 							// Convert from GPU timestamp to CPU timestamp (relative to FPlatformTime::Cycles64())
 							checkSlow(Payload->Queue.Timing);
 							const FVulkanTiming* CurrentTiming = Payload->Queue.Timing;
-							checkf(TempResults[QueryIndex].Result >= CurrentTiming->GPUTimestamp,
-								TEXT("Invalid timestamp can't be moved to CPU timestamp (%lld < %lld)"),
-								TempResults[QueryIndex].Result, CurrentTiming->GPUTimestamp);
-							const uint64 GPUDelta = TempResults[QueryIndex].Result - CurrentTiming->GPUTimestamp;
+
+							uint64 CPUCalibrationTimestamp = CurrentTiming->CPUTimestamp;
+							uint64 GPUCalibrationTimestamp = CurrentTiming->GPUTimestamp;
+
+							// NOTE: Adreno GPU calibration values aren't valid, create a fallback
+							if (bBypassTiming || (TempResults[QueryIndex].Result < GPUCalibrationTimestamp) || (GPUCalibrationTimestamp == 0))
+							{
+								if (!bBypassTiming)
+								{
+									static bool bWarnOnce = false;
+									if (!bWarnOnce)
+									{
+										bWarnOnce = true;
+										UE_LOG(LogVulkanRHI, Warning,
+											TEXT("GPU timestamp can't be moved to CPU timeline.  ")
+											TEXT("Calibration data is invalid (Curr=%lld  Cal=%lld)!  ")
+											TEXT("CPU and GPU profiling data will not line up!"),
+											TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+									}
+
+									const uint64 CurrentTimestamp = FPlatformTime::Cycles64();
+									ReferenceCPUTimestamp = ((CPUCalibrationTimestamp != 0) && 
+										(CPUCalibrationTimestamp < CurrentTimestamp)) ?
+										CPUCalibrationTimestamp : CurrentTimestamp;
+									ReferenceGPUTimestamp = TempResults[QueryIndex].Result;
+									bBypassTiming = true;
+								}
+
+								CPUCalibrationTimestamp = ReferenceCPUTimestamp;
+								GPUCalibrationTimestamp = ReferenceGPUTimestamp;
+
+								// :todo: Clamp results within the imperfect calibration timestamps (to prevent negative values below)
+								TempResults[QueryIndex].Result = FMath::Max(TempResults[QueryIndex].Result, GPUCalibrationTimestamp);
+							}
+
+							const uint64 GPUDelta = TempResults[QueryIndex].Result - GPUCalibrationTimestamp;
 							const uint64 CPUDelta = (GPUDelta * CurrentTiming->CPUFrequency) / CurrentTiming->GPUFrequency;
-							(*ResultPtr) = CPUDelta + CurrentTiming->CPUTimestamp;
+							(*ResultPtr) = CPUCalibrationTimestamp + CPUDelta;
 						}
 						else
 #endif
@@ -637,6 +707,37 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 		QueryPoolArray.Reset();
 	}
 
+#if WITH_RHI_BREADCRUMBS
+	// For NV checkpoints, extend the lifetime of breadcrumbs by keeping an array of all the allocators
+	// populated until the next frame
+	if (Device->GetOptionalExtensions().HasNVDiagnosticCheckpoints &&
+		Payload->Queue.GetDiagnosticBuffer() && 
+		Payload->Queue.GetDiagnosticBuffer()->ExtendedBreadcrumbAllocators.Num())
+	{
+		FVulkanDiagnosticBuffer& DiagnosticBuffer = *Payload->Queue.GetDiagnosticBuffer();
+
+		if (Payload->BreadcrumbAllocators.IsValid())
+		{
+			for (TSharedRef<FRHIBreadcrumbAllocator>& Allocator : *Payload->BreadcrumbAllocators)
+			{
+				DiagnosticBuffer.ExtendedBreadcrumbAllocators[DiagnosticBuffer.CurrentExtendedIndex].AddUnique(&Allocator.Get());
+			}
+		}
+
+#if RHI_NEW_GPU_PROFILER
+		const bool bEndFrame = Payload->EndFrameEvent.IsSet();
+#else
+		const bool bEndFrame = Payload->bEndFrame;
+#endif
+		if (bEndFrame)
+		{
+			DiagnosticBuffer.CurrentExtendedIndex = (DiagnosticBuffer.CurrentExtendedIndex + 1) % DiagnosticBuffer.ExtendedBreadcrumbAllocators.Num();
+			DiagnosticBuffer.ExtendedBreadcrumbAllocators[DiagnosticBuffer.CurrentExtendedIndex].Reset();
+		}
+	}
+#endif // WITH_RHI_BREADCRUMBS
+
+
 #if RHI_NEW_GPU_PROFILER
 	if (!Payload->EventStream.IsEmpty())
 	{
@@ -648,6 +749,11 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 	{
 		// Switch the new timing struct into the queue. This redirects timestamp results to separate each frame's work.
 		Payload->Queue.Timing = Payload->Timing.GetValue();
+
+		// Reset the fallback to recalibrated it every frame (it remains innacurate, but at least we limit drift)
+		bBypassTiming = false;
+		ReferenceCPUTimestamp = 0;
+		ReferenceGPUTimestamp = 0;
 	}
 #else
 	if (GRHIGlobals.SupportsTimestampRenderQueries && !FVulkanPlatform::HasCustomFrameTiming())
@@ -674,8 +780,6 @@ void FVulkanDynamicRHI::CompletePayload(FVulkanPayload* Payload)
 		SyncPoint->DispatchSubsequents();
 	}
 	Payload->SyncPoints.Empty();
-
-	delete Payload;
 }
 
 void FVulkanPayload::PreExecute()
@@ -725,5 +829,49 @@ void FVulkanDynamicRHI::RHIRunOnQueue(EVulkanRHIRunOnQueueType QueueType, TFunct
 	if (SubmissionEvent && !SubmissionEvent->IsComplete())
 	{
 		SubmissionEvent->Wait();
+	}
+}
+
+void FVulkanDynamicRHI::ProcessInterruptQueueOnGPUCrash()
+{
+	// This function will not return.
+
+	if (InterruptThread)
+	{
+		// Since we have an interrupt thread, allow it to process the GPU crash.
+		// This is necessary so it can retrieve all the active payloads for resolving breadcrumbs.
+		InterruptThread->Kick();
+
+		// Wait for the interrupt thread to exit (which will never happen).
+		InterruptThread->Join();
+	}
+	else
+	{
+		// If we have no interrupt thread, assume ownership on the current thread
+		// (or block forever on the scope lock if multiple threads enter this function).
+		FScopeLock Lock(&InterruptCS);
+		TGuardValue<uint32> Guard(InterruptThreadID, FPlatformTLS::GetCurrentThreadId());
+
+		while (true)
+		{
+			ProcessInterruptQueue();
+		}
+	}
+}
+
+bool FVulkanDynamicRHI::IsInInterruptThread() const
+{
+	uint32 ThisThreadID = FPlatformTLS::GetCurrentThreadId();
+
+	// If we don't have a dedicated interrupt thread, the thread currently acting
+	// as the interrupt thread is tracked via the InterruptThreadID field.
+
+	if (InterruptThread)
+	{
+		return ThisThreadID == InterruptThread->GetThreadID();
+	}
+	else
+	{
+		return ThisThreadID == InterruptThreadID;
 	}
 }

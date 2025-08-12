@@ -10,6 +10,7 @@
 #include "Data/PCGBasePointData.h"
 #include "Data/PCGPointArrayData.h"
 #include "Data/PCGPointData.h"
+#include "Elements/PCGHiGenGridSize.h"
 #include "Graph/PCGGraphCache.h"
 #include "Helpers/PCGActorHelpers.h"
 #include "Helpers/PCGHelpers.h"
@@ -164,7 +165,8 @@ namespace PCGElementHelpers
 
 bool IPCGElement::Execute(FPCGContext* Context) const
 {
-	check(Context && Context->AsyncState.NumAvailableTasks != 0 && Context->CurrentPhase < EPCGExecutionPhase::Done);
+	// Note that this might be re-executed even if in the "Done" state because the task might have dynamic dependencies.
+	check(Context && Context->AsyncState.NumAvailableTasks != 0 && Context->CurrentPhase <= EPCGExecutionPhase::Done);
 	check(Context->AsyncState.bIsRunningOnMainThread || !CanExecuteOnlyOnMainThread(Context));
 
 	PCGUtils::FScopedCallOutputDevice OutputDevice;
@@ -397,7 +399,8 @@ bool IPCGElement::ConvertInputsIfNeeded(FPCGContext* Context) const
 		return true;
 	}
 
-	if (!SupportsGPUResidentData(Context))
+	// todo_pcg: Force-allow GPU resident data to tip-toe around ABI for hotfix. Add implementation of SupportsGPUResidentData to the hi-gen grid size node in 5.7.
+	if (!SupportsGPUResidentData(Context) && Context->GetInputSettings<UPCGHiGenGridSizeSettings>() == nullptr)
 	{
 		bool bHasPendingReadbacks = false;
 

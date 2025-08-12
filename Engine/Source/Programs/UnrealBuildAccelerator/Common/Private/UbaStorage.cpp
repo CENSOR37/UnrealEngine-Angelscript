@@ -10,20 +10,23 @@
 #include "UbaDirectoryIterator.h"
 #include "UbaStorageUtils.h"
 #include "UbaWorkManager.h"
-#include <oodle2.h>
 
 #define UBA_CHECK_BUFFER_SLOTS 0
 
 namespace uba
 {
-	constexpr u32 CasTableVersion = IsWindows ? 32 : 34;
+	constexpr u32 CasTableVersionWithoutIsExecutable = 34;
+
+	constexpr u32 CasTableVersion = IsWindows ? 32 : 35;
 	constexpr u32 MaxWorkItemsPerAction = 128; // Cap this to not starve other things
 
     CasKey EmptyFileKey = []() { CasKeyHasher hasher; return ToCasKey(hasher, false); }();
 
 	void Storage::GetMappingString(StringBufferBase& out, FileMappingHandle mappingHandle, u64 offset)
 	{
-		out.Append('^').AppendHex(mappingHandle.ToU64()).Append('-').AppendHex(offset);
+		out.Append('^').AppendBase62(mappingHandle.ToU64());
+		if (offset)
+			out.Append('-').AppendBase62(offset);
 	}
 
 	u8* BufferSlots::Pop()
@@ -71,8 +74,9 @@ namespace uba
 #endif
 	}
 
-	StorageCreateInfo::StorageCreateInfo(const tchar* rootDir_, LogWriter& w)
+	StorageCreateInfo::StorageCreateInfo(const tchar* rootDir_, LogWriter& w, WorkManager& wm)
 	:	writer(w)
+	,	workManager(wm)
 	,	rootDir(rootDir_)
 	,	casCompressor(DefaultCompressor)
 	,	casCompressionLevel(DefaultCompressionLevel)
@@ -89,6 +93,9 @@ namespace uba
 		table.GetValueAsBool(asyncUnmapViewOfFile, TC("AsyncUnmapViewOfFile"));
 		table.GetValueAsU64(casCapacityBytes, TC("CasCapacityBytes"));
 		table.GetValueAsBool(keepTransientDataMapped, TC("KeepTransientDataMapped"));
+		table.GetValueAsBool(storeCompressed, TC("StoreCompressed"));
+		table.GetValueAsU32(fileEntryTableWipeThreshold, TC("FileEntryTableWipeThreshold"));
+		table.GetValueAsU32(maxParallelCopyOrLink, TC("MaxParallelCopyOrLink"));
 
 		const tchar* compressor;
 		if (table.GetValueAsString(compressor, TC("Compressor")))
@@ -322,254 +329,10 @@ namespace uba
 		m_externalFileMappingsProvider = std::move(provider);
 	}
 
-	bool StorageImpl::WriteCompressed(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* to, const void* header, u64 headerSize, u64 lastWriteTime)
+	bool StorageImpl::WriteCompressedFile(WriteResult& out, const tchar* from, FileHandle readHandle, u8* readMem, u64 fileSize, const tchar* to, const void* header, u64 headerSize, u64 lastWriteTime)
 	{
-		StorageStats& stats = Stats();
-
-		u64 totalWritten = 0;
-
-		u64 diff = (u64)OodleLZ_GetCompressedBufferSizeNeeded((OodleLZ_Compressor)m_casCompressor, BufferSlotHalfSize) - BufferSlotHalfSize;
-		u64 maxUncompressedBlock = BufferSlotHalfSize - diff - 8; // 8 bytes for the little header
-		u32 workCount = u32((fileSize + maxUncompressedBlock - 1) / maxUncompressedBlock);
-
-		FileAccessor destinationFile(m_logger, to);
-		if (!destinationFile.CreateWrite(false, DefaultAttributes(), 0, m_tempPath.data))
-			return false;
-		if (headerSize)
-			if (!destinationFile.Write(header, headerSize))
-				return false;
-		if (!destinationFile.Write(&fileSize, sizeof(u64))) // Store file size first in compressed file
-			return false;
-
-		totalWritten += sizeof(u64);
-
-		u64 left = fileSize;
-
-		if (m_workManager && workCount > 1)
-		{
-			if (!readMem)
-			{
-				FileMappingHandle fileMapping = uba::CreateFileMappingW(m_logger, readHandle, PAGE_READONLY, fileSize, from);
-				if (!fileMapping.IsValid())
-					return m_logger.Error(TC("Failed to create file mapping for %s (%s)"), from, LastErrorToText().data);
-
-				auto fmg = MakeGuard([&]() { CloseFileMapping(m_logger, fileMapping, from); });
-				u8* uncompressedData = MapViewOfFile(m_logger, fileMapping, FILE_MAP_READ, 0, fileSize);
-				if (!uncompressedData)
-					return m_logger.Error(TC("Failed to map view of file mapping for %s (%s)"), from, LastErrorToText().data);
-
-				auto udg = MakeGuard([&]()
-					{
-						if (m_asyncUnmapViewOfFile)
-							m_workManager->AddWork([this, uncompressedData, fileSize, f = TString(from)](const WorkContext&) { UnmapViewOfFile(m_logger, uncompressedData, fileSize, f.c_str()); }, 1, TC("UnmapFile"));
-						else
-							UnmapViewOfFile(m_logger, uncompressedData, fileSize, from);
-					});
-
-				if (!WriteMemToCompressedFile(destinationFile, workCount, uncompressedData, fileSize, maxUncompressedBlock, totalWritten))
-					return false;
-			}
-			else
-			{
-				if (!WriteMemToCompressedFile(destinationFile, workCount, readMem, fileSize, maxUncompressedBlock, totalWritten))
-					return false;
-			}
-		}
-		else
-		{
-			u8* slot = m_bufferSlots.Pop();
-			auto _ = MakeGuard([&](){ m_bufferSlots.Push(slot); });
-			u8* uncompressedData = slot;
-			u8* compressBuffer = slot + BufferSlotHalfSize;
-
-			auto& memoryCompressTime = KernelStats::GetCurrent().memoryCompress;
-
-			TimerScope cts(stats.compressWrite);
-			while (left)
-			{
-				u64 uncompressedBlockSize = Min(left, maxUncompressedBlock);
-				
-				void* scratchMem = nullptr;
-				u64 scratchSize = 0;
-
-				if (readMem)
-				{
-					scratchMem = uncompressedData;
-					scratchSize = BufferSlotHalfSize;
-					uncompressedData = readMem + fileSize - left;
-				}
-				else
-				{
-					if (!ReadFile(m_logger, from, readHandle, uncompressedData, uncompressedBlockSize))
-						return false;
-					scratchMem = uncompressedData + uncompressedBlockSize;
-					scratchSize = BufferSlotHalfSize - uncompressedBlockSize;
-				}
-				u8* destBuf = compressBuffer;
-				OO_SINTa compressedBlockSize;
-				{
-					TimerScope kts(memoryCompressTime);
-					compressedBlockSize = OodleLZ_Compress((OodleLZ_Compressor)m_casCompressor, uncompressedData, (OO_SINTa)uncompressedBlockSize, destBuf + 8, (OodleLZ_CompressionLevel)m_casCompressionLevel, NULL, NULL, NULL, scratchMem, scratchSize);
-					if (compressedBlockSize == OODLELZ_FAILED)
-						return m_logger.Error(TC("Failed to compress %llu bytes for %s"), uncompressedBlockSize, from);
-					memoryCompressTime.bytes += compressedBlockSize;
-				}
-
-				*(u32*)destBuf =  u32(compressedBlockSize);
-				*(u32*)(destBuf+4) =  u32(uncompressedBlockSize);
-
-				u32 writeBytes = u32(compressedBlockSize) + 8;
-				if (!destinationFile.Write(destBuf, writeBytes))
-					return false;
-
-				totalWritten += writeBytes;
-
-				left -= uncompressedBlockSize;
-			}
-		}
-
-		if (lastWriteTime)
-			if (!SetFileLastWriteTime(destinationFile.GetHandle(), lastWriteTime))
-				return m_logger.Error(TC("Failed to set file time on filehandle for %s"), to);
-		if (!destinationFile.Close())
-			return false;
-
-		stats.createCasBytesRaw += fileSize;
-		stats.createCasBytesComp += totalWritten;
-
-		out.size = totalWritten;
-		return true;
-	}
-
-	bool StorageImpl::WriteMemToCompressedFile(FileAccessor& destination, u32 workCount, const u8* uncompressedData, u64 fileSize, u64 maxUncompressedBlock, u64& totalWritten)
-	{
-		#ifndef __clang_analyzer__
-
-		struct WorkRec
-		{
-			WorkRec() = delete;
-			WorkRec(const WorkRec&) = delete;
-			WorkRec(u32 wc)
-			{
-				workCount = wc;
-
-				// For some very unknown reason ASAN on linux triggers on the "new[]" call when doing delete[]
-				// while doing it manually works properly. Will stop investigating this and move on
-				#if PLATFORM_WINDOWS
-				events = new Event[workCount];
-				#else
-				events = (Event*)aligned_alloc(alignof(Event), sizeof(Event)*workCount);
-				for (auto i=0;i!=workCount; ++i)
-					new (events + i) Event();
-				#endif
-			}
-			~WorkRec()
-			{
-				#if PLATFORM_WINDOWS
-				delete[] events;
-				#else
-				for (auto i=0;i!=workCount; ++i)
-					events[i].~Event();
-				aligned_free(events);
-				#endif
-			}
-			Atomic<u64> refCount;
-			Atomic<u64> compressCounter;
-			Event* events;
-			const u8* uncompressedData = nullptr;
-			FileAccessor* destination = nullptr;
-			u64 written = 0;
-			u64 workCount = 0;
-			u64 maxUncompressedBlock = 0;
-			u64 fileSize = 0;
-			bool error = false;
-		};
-
-		WorkRec* rec = new WorkRec(workCount);
-		rec->uncompressedData = uncompressedData;
-		rec->maxUncompressedBlock = maxUncompressedBlock;
-		rec->fileSize = fileSize;
-		rec->destination = &destination;
-
-		for (u32 i=0; i!=workCount; ++i)
-			rec->events[i].Create(true);
-
-		StorageStats& stats = Stats();
-		TimerScope cts(stats.compressWrite);
-
-		auto& kernelStats = KernelStats::GetCurrent();
-
-		auto work = [this, rec, &stats, &kernelStats](const WorkContext&)
-		{
-			KernelStatsScope kss(kernelStats);
-
-			u8* slot = m_bufferSlots.Pop();
-			auto _ = MakeGuard([&](){ m_bufferSlots.Push(slot); });
-			u8* compressSlotBuffer = slot + BufferSlotHalfSize;
-			while (true)
-			{
-				u64 index = rec->compressCounter++;
-				if (index >= rec->workCount)
-				{
-					if (!--rec->refCount)
-						delete rec;
-					return;
-				}
-				u64 startOffset = rec->maxUncompressedBlock*index;
-				const u8* uncompressedDataSlot = rec->uncompressedData + startOffset;
-				OO_SINTa uncompressedBlockSize = (OO_SINTa)Min(rec->maxUncompressedBlock, rec->fileSize - startOffset);
-				OO_SINTa compressedBlockSize;
-				{
-					void* scratchMem = slot;
-					u64 scratchSize = BufferSlotHalfSize;
-					TimerScope kts(kernelStats.memoryCompress);
-					compressedBlockSize = OodleLZ_Compress((OodleLZ_Compressor)m_casCompressor, uncompressedDataSlot, uncompressedBlockSize, compressSlotBuffer + 8, (OodleLZ_CompressionLevel)m_casCompressionLevel, NULL, NULL, NULL, scratchMem, scratchSize);
-					if (compressedBlockSize == OODLELZ_FAILED)
-					{
-						m_logger.Error(TC("Failed to compress %llu bytes for %s"), u64(uncompressedBlockSize), rec->destination->GetFileName());
-						rec->error = true;
-						return;
-					}
-					kernelStats.memoryCompress.bytes += compressedBlockSize;
-				}
-				*(u32*)compressSlotBuffer =  u32(compressedBlockSize);
-				*(u32*)(compressSlotBuffer+4) =  u32(uncompressedBlockSize);
-
-				if (index)
-					rec->events[index-1].IsSet();
-
-				u32 writeBytes = u32(compressedBlockSize) + 8;
-
-				if (!rec->destination->Write(compressSlotBuffer, writeBytes))
-					rec->error = true;
-
-				rec->written += writeBytes;
-				if (index < rec->workCount)
-					rec->events[index].Set();
-			}
-		};
-
-		u32 workerCount = Min(workCount, m_workManager->GetWorkerCount());
-		workerCount = Min(workerCount, MaxWorkItemsPerAction);
-
-		rec->refCount = workerCount + 1; // We need to keep refcount up 1 to make sure it is not deleted before we read rec->written
-		m_workManager->AddWork(work, workerCount-1, TC("Compress")); // We are a worker ourselves
-		{
-			TrackWorkScope tws;
-			work({tws});
-		}
-		rec->events[rec->workCount - 1].IsSet();
-
-		totalWritten += rec->written;
-		bool error = rec->error;
-
-		if (!--rec->refCount)
-			delete rec;
-
-		if (error)
-			return false;
-		#endif // __clang_analyzer__
-		return true;
+		CompressWriter w(m_logger, m_bufferSlots, m_workManager, Stats(), m_casCompressor, m_casCompressionLevel, m_asyncUnmapViewOfFile);
+		return w.CompressToFile(out.storedSize, from, readHandle, readMem, fileSize, to, header, headerSize, lastWriteTime, m_tempPath.data);
 	}
 
 	bool StorageImpl::WriteCasFileNoCheck(WriteResult& out, const StringKey& fileNameKey, const tchar* fileName, const CasKey& casKey, const tchar* casFile, bool storeCompressed)
@@ -586,7 +349,16 @@ namespace uba
 				u8* fileMem = scope.MapView(TC("WriteCompressed"), externalMapping.handle, externalMapping.offset, externalMapping.size, fileName);
 				if (!fileMem)
 					return false;
-				return StorageImpl::WriteCompressed(out, fileName, InvalidFileHandle, fileMem, externalMapping.size, casFile, nullptr, 0);
+				out.sourceStoredSize = externalMapping.storedSize;
+				out.isIndependent = externalMapping.createIndependentMapping;
+				if (externalMapping.createIndependentMapping)
+				{
+					CompressWriter w(m_logger, m_bufferSlots, m_workManager, Stats(), m_casCompressor, m_casCompressionLevel, m_asyncUnmapViewOfFile);
+					out.mappingOffset = 0;
+					return w.CompressToMapping(out.mappingHandle, out.storedSize, fileMem, externalMapping.size, casFile);
+				}
+				else
+					return WriteCompressedFile(out, fileName, InvalidFileHandle, fileMem, externalMapping.size, casFile, nullptr, 0);
 			}
 		}
 
@@ -598,6 +370,7 @@ namespace uba
 		u64 readFileSize = 0;
 		if (!uba::GetFileSizeEx(readFileSize, readHandle))
 			return m_logger.Error(TC("[WriteCasFileNoCheck] GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
+		out.sourceStoredSize = readFileSize;
 
 		bool readIsCompressed = false;
 		if (readFileSize >= sizeof(CompressedFileHeader) && g_globalRules.FileCanBeCompressed(ToView(fileName)))
@@ -620,7 +393,7 @@ namespace uba
 		}
 
 		if (!readIsCompressed && storeCompressed)
-			return WriteCompressed(out, fileName, readHandle, 0, readFileSize, casFile, nullptr, 0);
+			return WriteCompressedFile(out, fileName, readHandle, 0, readFileSize, casFile, nullptr, 0);
 
 		if (readIsCompressed && !storeCompressed)
 			return m_logger.Error(TC("[WriteCasFileNoCheck] Writing compressed file to non-compressed storage not supported (%s)"), fileName);
@@ -647,7 +420,7 @@ namespace uba
 		if (!destinationFile.Close())
 			return false;
 
-		out.size = readFileSize;
+		out.storedSize = readFileSize;
 		return true;
 	}
 
@@ -686,218 +459,8 @@ namespace uba
 
 	bool StorageImpl::DecompressMemoryToMemory(const u8* compressedData, u64 compressedSize, u8* writeData, u64 decompressedSize, const tchar* readHint, const tchar* writeHint)
 	{
-		UBA_ASSERTF(compressedData, TC("DecompressMemoryToMemory got readmem nullptr (%s)"), readHint);
-		UBA_ASSERTF(writeData, TC("DecompressMemoryToMemory got writemem nullptr (%s)"), writeHint);
-
-		StorageStats& stats = Stats();
-
-		if (decompressedSize > BufferSlotSize * 4) // Arbitrary size threshold. We want to at least catch the pch here
-		{
-			struct WorkRec
-			{
-				Logger* logger;
-				const tchar* hint;
-				Atomic<u64> refCount;
-				const u8* readPos = nullptr;
-				u8* writePos = nullptr;
-
-				Futex lock;
-				u64 decompressedSize = 0;
-				u64 decompressedLeft = 0;
-				u64 written = 0;
-				Event done;
-				Atomic<bool> error;
-			};
-
-			WorkRec* rec = new WorkRec();
-			rec->logger = &m_logger;
-			rec->hint = readHint;
-			rec->readPos = compressedData;
-			rec->writePos = writeData;
-			rec->decompressedSize = decompressedSize;
-			rec->decompressedLeft = decompressedSize;
-			rec->done.Create(true);
-			rec->refCount = 2;
-
-			auto work = [rec](const WorkContext&)
-				{
-					u64 lastWritten = 0;
-					while (true)
-					{
-						SCOPED_FUTEX(rec->lock, lock);
-						rec->written += lastWritten;
-						if (!rec->decompressedLeft)
-						{
-							if (rec->written == rec->decompressedSize)
-								rec->done.Set();
-							lock.Leave();
-							if (!--rec->refCount)
-								delete rec;
-							return;
-						}
-						const u8* readPos = rec->readPos;
-						u8* writePos = rec->writePos;
-						u32 compressedBlockSize = ((const u32*)readPos)[0];
-						u32 decompressedBlockSize = ((const u32*)readPos)[1];
-
-						if (decompressedBlockSize == 0 || decompressedBlockSize > rec->decompressedSize)
-						{
-							bool f = false;
-							if (rec->error.compare_exchange_strong(f, true))
-								rec->logger->Error(TC("Decompressed block size %u is invalid. Decompressed file is %u (%s)"), decompressedBlockSize, rec->decompressedSize, rec->hint);
-							if (!--rec->refCount)
-								delete rec;
-							rec->done.Set();
-							return;
-						}
-
-						readPos += sizeof(u32) * 2;
-						rec->decompressedLeft -= decompressedBlockSize;
-						rec->readPos = readPos + compressedBlockSize;
-						rec->writePos += decompressedBlockSize;
-						lock.Leave();
-
-						void* decoderMem = nullptr;
-						u64 decoderMemSize = 0;
-						OO_SINTa decompLen = OodleLZ_Decompress(readPos, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
-						if (decompLen != decompressedBlockSize)
-						{
-							bool f = false;
-							if (rec->error.compare_exchange_strong(f, true))
-								rec->logger->Error(TC("Expecting to be able to decompress %u bytes to %u bytes but got %llu (%s)"), compressedBlockSize, decompressedBlockSize, decompLen, rec->hint);
-							if (!--rec->refCount)
-								delete rec;
-							rec->done.Set();
-							return;
-						}
-						lastWritten = u64(decompLen);
-					}
-				};
-
-			if (m_workManager)
-			{
-				u32 workCount = u32(decompressedSize / BufferSlotSize) + 1;
-				u32 workerCount = Min(workCount, m_workManager->GetWorkerCount() - 1); // We are a worker ourselves
-				workerCount = Min(workerCount, MaxWorkItemsPerAction); // Cap this to not starve other things
-				rec->refCount += workerCount;
-				m_workManager->AddWork(work, workerCount, TC("DecompressMemToMem"));
-			}
-
-			TimerScope ts(stats.decompressToMem);
-			{
-				TrackWorkScope tws;
-				work({tws});
-			}
-			rec->done.IsSet();
-			bool success = !rec->error;
-			if (!success)
-				while (rec->refCount > 1)
-					Sleep(10);
-
-			if (!--rec->refCount)
-				delete rec;
-			return success;
-		}
-		else
-		{
-			const u8* readPos = compressedData;
-			u8* writePos = writeData;
-
-			u64 left = decompressedSize;
-			while (left)
-			{
-				u32 compressedBlockSize = ((const u32*)readPos)[0];
-				if (!compressedBlockSize)
-					break;
-				u32 decompressedBlockSize = ((const u32*)readPos)[1];
-				if (decompressedBlockSize == 0 || decompressedBlockSize > left)
-					return m_logger.Error(TC("Decompressed block size %u is invalid. Decompressed file is %u (%s -> %s)"), decompressedBlockSize, decompressedSize, readHint, writeHint);
-				readPos += sizeof(u32) * 2;
-
-				void* decoderMem = nullptr;
-				u64 decoderMemSize = 0;
-				TimerScope ts(stats.decompressToMem);
-				OO_SINTa decompLen = OodleLZ_Decompress(readPos, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
-				if (decompLen != decompressedBlockSize)
-					return m_logger.Error(TC("Expecting to be able to decompress %u to %u bytes at pos %llu but got %llu. File compressed size: %llu (%s -> %s)"), compressedBlockSize, decompressedBlockSize, decompressedSize - left, decompLen, compressedSize, readHint, writeHint);
-				writePos += decompressedBlockSize;
-				readPos += compressedBlockSize;
-				left -= decompressedBlockSize;
-			}
-		}
-		return true;
-	}
-
-	bool StorageImpl::DecompressMemoryToFile(u8* compressedData, FileAccessor& destination, u64 decompressedSize, bool useNoBuffering)
-	{
-		StorageStats& stats = Stats();
-		u8* readPos = compressedData;
-
-		u8* slot = m_bufferSlots.Pop();
-		auto _ = MakeGuard([&](){ m_bufferSlots.Push(slot); });
-
-		u64 left = decompressedSize;
-		u64 overflow = 0;
-		while (left)
-		{
-			u32 compressedBlockSize = ((u32*)readPos)[0];
-			if (!compressedBlockSize)
-				break;
-			u32 decompressedBlockSize = ((u32*)readPos)[1];
-
-			readPos += sizeof(u32)*2;
-
-			OO_SINTa decompLen;
-			{
-				TimerScope ts(stats.decompressToMem);
-				decompLen = OodleLZ_Decompress(readPos, (OO_SINTa)compressedBlockSize, slot + overflow, (OO_SINTa)decompressedBlockSize);
-			}
-			UBA_ASSERT(decompLen == decompressedBlockSize);
-			
-			u64 available = overflow + u64(decompLen);
-
-			if (left - available > 0 && available < BufferSlotHalfSize)
-			{
-				overflow += u64(decompLen);
-				readPos += compressedBlockSize;
-				continue;
-			}
-
-			if (useNoBuffering)
-			{
-				u64 writeSize = AlignUp(available - 4096 + 1, 4096);
-
-				if (!destination.Write(slot, writeSize))
-					return false;
-
-				overflow = available - writeSize;
-				readPos += compressedBlockSize;
-				left -= writeSize;
-
-				if (overflow == left)
-				{
-					if (!destination.Write(slot + writeSize, 4096))
-						return false;
-					break;
-				}
-
-				memcpy(slot, slot + writeSize, overflow);
-			}
-			else
-			{
-				u64 writeSize = available;
-				if (!destination.Write(slot, writeSize))
-					return false;
-				readPos += compressedBlockSize;
-				left -= writeSize;
-				overflow = 0;
-			}
-		}
-
-		if (useNoBuffering)
-			if (!SetEndOfFile(m_logger, destination.GetFileName(), destination.GetHandle(), decompressedSize))
-				return false;
-		return true;
+		DecompressWriter w { m_logger, m_bufferSlots, m_workManager, Stats() };
+		return w.DecompressMemoryToMemory(compressedData, compressedSize, writeData, decompressedSize, readHint, writeHint);
 	}
 
 	bool StorageImpl::VerifyExisting(bool& outReturnValue, ScopedWriteLock& entryLock, const CasKey& casKey, CasEntry& casEntry, StringBufferBase& casFile)
@@ -940,7 +503,7 @@ namespace uba
 	}
 
 
-	bool StorageImpl::AddCasFile(StringKey fileNameKey, const tchar* fileName, const CasKey& casKey, bool deferCreation)
+	bool StorageImpl::AddCasFile(StringKey fileNameKey, const tchar* fileName, const CasKey& casKey, bool deferCreation, u64 fileSize, u64 lastWriteTime)
 	{
 		UBA_ASSERTF(IsCompressed(casKey) == m_storeCompressed, TC("CasKey compress mode must match storage compress mode. Compress mode Key: %i, Store: %i Cas: %s (%s)"), (IsCompressed(casKey) ? 1 : 0), (m_storeCompressed ? 1 : 0), CasKeyString(casKey).str, fileName);
 		CasEntry& casEntry = GetOrCreateCasEntry(casKey);
@@ -950,7 +513,7 @@ namespace uba
 
 		if (casEntry.beingWritten)
 		{
-			m_logger.Warning(TC("Cas %s is being written from network while being added by host (%s)"), CasKeyString(casKey).str, fileName);
+			m_logger.Info(TC("Cas %s is being written from network while being added by host (%s)"), CasKeyString(casKey).str, fileName);
 			int waitCount = 0;
 			while (casEntry.beingWritten)
 			{
@@ -981,12 +544,14 @@ namespace uba
 
 		if (deferCreation)
 		{
-			SCOPED_WRITE_LOCK(m_deferredCasCreationLookupLock, deferredLock);
+			SCOPED_FUTEX(m_deferredCasCreationLookupLock, deferredLock);
 			auto res = m_deferredCasCreationLookup.try_emplace(casKey);
 			if (res.second)
 			{
 				DeferedCasCreation& dcc = res.first->second;
 				dcc.fileName = fileName;
+				dcc.fileSize = fileSize;
+				dcc.lastWriteTime = lastWriteTime;
 			}
 			auto res2 = m_deferredCasCreationLookupByName.try_emplace(fileNameKey, casKey);
 			if (res2.second)
@@ -994,6 +559,26 @@ namespace uba
 			else if (res2.first->second != casKey)
 				return m_logger.Error(TC("Same file %s is registered with different caskey (%s vs %s)"), fileName, CasKeyString(res2.first->second).str, CasKeyString(casKey).str);
 			return true;
+		}
+		else
+		{
+			#if UBA_DEBUG // This should never happen
+			SCOPED_FUTEX(m_deferredCasCreationLookupLock, deferredLock);
+			auto findIt = m_deferredCasCreationLookupByName.find(fileNameKey);
+			if (findIt != m_deferredCasCreationLookupByName.end() && findIt->second != casKey)
+				return m_logger.Error(TC("Found deferred entry for %s with different cas key while writing cas. A ReportFileWrite is missing somewhere"), fileName);
+
+			auto findIt2 = m_deferredCasCreationLookup.find(casKey);
+			if (findIt2 != m_deferredCasCreationLookup.end())
+			{
+				#if UBA_DEBUG
+				return m_logger.Error(TC("This should not happen. (%s)"), fileName);
+				#endif
+				for (auto& it2 : findIt2->second.names)
+					m_deferredCasCreationLookupByName.erase(it2);
+				m_deferredCasCreationLookup.erase(findIt2);
+			}
+			#endif
 		}
 
 		casEntry.verified = true;
@@ -1005,7 +590,7 @@ namespace uba
 
 		casEntry.exists = true;
 		entryLock.Leave();
-		CasEntryWritten(casEntry, res.size);
+		CasEntryWritten(casEntry, res.storedSize);
 		return true;
 	}
 
@@ -1035,9 +620,9 @@ namespace uba
 				fullPath.EnsureEndsWithSlash().Append(e.name);
 				++workLeft;
 
-				if (allowParallel && m_workManager)
+				if (allowParallel)
 				{
-					m_workManager->AddWork([&traverseCasFileDir, p = fullPath.ToString()](const WorkContext&) { traverseCasFileDir(p); }, 1, TC("TraverseCasFiles"));
+					m_workManager.AddWork([&traverseCasFileDir, p = fullPath.ToString()](const WorkContext&) { traverseCasFileDir(p); }, 1, TC("TraverseCasFiles"));
 				}
 				else
 				{
@@ -1046,7 +631,7 @@ namespace uba
 			});
 
 		while (workLeft)
-			m_workManager->DoWork();
+			m_workManager.DoWork();
 	}
 
 	void StorageImpl::TraverseAllCasFiles(const Function<void(const CasKey& key, u64 size)>& func, bool allowParallel)
@@ -1246,32 +831,35 @@ namespace uba
 		return m_logger.Warning(TC("Failed to delete %s (%s)"), isRunningName.data, LastErrorToText(lastError).data);
 	}
 
-	#if UBA_USE_MIMALLOC
-	void* Oodle_MallocAligned(OO_SINTa bytes, OO_S32 alignment)
+	bool StorageImpl::TouchIsRunningFile()
 	{
-		return mi_malloc_aligned(bytes, alignment);
+		StringBuffer<256> isRunningName;
+		isRunningName.Append(m_rootDir).Append(TCV(".isRunning"));
+		FileHandle fh = uba::CreateFileW(isRunningName.data, FILE_WRITE_ATTRIBUTES, FILE_SHARE_ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
+		if (fh == InvalidFileHandle)
+			return false;
+		SetFileLastWriteTime(fh, GetSystemTimeAsFileTime());
+		uba::CloseFile(isRunningName.data, fh);
+		return true;
 	}
-
-	void Oodle_Free(void* ptr)
-	{
-		mi_free(ptr);
-	}
-	#endif
 
 	StorageImpl::StorageImpl(const StorageCreateInfo& info, const tchar* logPrefix)
-	:	m_workManager(info.workManager)
-	,	m_logger(info.writer, logPrefix)
+	:	m_logger(info.writer, logPrefix)
+	,	m_workManager(info.workManager)
 	,	m_maxParallelCopyOrLinkBottleneck(info.maxParallelCopyOrLink)
-	,	m_casDataBuffer(m_logger, info.workManager)
+	,	m_casDataBuffer(m_logger, &info.workManager)
 	{
 		m_casCapacityBytes = info.casCapacityBytes;
+		m_fileEntryTableWipeThreshold = info.fileEntryTableWipeThreshold;
 		m_storeCompressed = info.storeCompressed;
 		m_manuallyHandleOverflow = info.manuallyHandleOverflow;
-		m_asyncUnmapViewOfFile = info.asyncUnmapViewOfFile && m_workManager;
+		m_asyncUnmapViewOfFile = info.asyncUnmapViewOfFile;
 		m_allowDeleteVerified = info.allowDeleteVerified;
 		m_writeToDisk = info.writeToDisk;
 		if (!m_writeToDisk)
 			m_casCapacityBytes = 0;
+
+		m_casTableVersion = CasTableVersion;
 
 		m_exclusiveMutex = info.exclusiveMutex;
 
@@ -1292,10 +880,6 @@ namespace uba
 
 		m_casCompressor = info.casCompressor;
 		m_casCompressionLevel = info.casCompressionLevel;
-
-		#if UBA_USE_MIMALLOC
-		OodleCore_Plugins_SetAllocators(Oodle_MallocAligned, Oodle_Free);
-		#endif
 	}
 
 	StorageImpl::~StorageImpl()
@@ -1346,6 +930,24 @@ namespace uba
 		lock.Leave();
 		SCOPED_WRITE_LOCK(m_casLookupLock, lock2);
 		return m_casLookup.try_emplace(casKey, casKey).first->second;
+	}
+
+	bool StorageImpl::GetFileEntry(FileEntry*& out, const tchar* file)
+	{
+		out = nullptr;
+		StringBuffer<> forKey;
+		if (!FixPath(file, nullptr, 0, forKey))
+			return m_logger.Error(TC("GetCasEntry - FixPath failed for %s"), file);
+		if (CaseInsensitiveFs)
+			forKey.MakeLower();
+		StringKey fileNameKey = ToStringKey(forKey);
+
+		SCOPED_READ_LOCK(m_fileTableLookupLock, lookupLock);
+		auto findIt = m_fileTableLookup.find(fileNameKey);
+		if (findIt == m_fileTableLookup.end())
+			return false;
+		out = &findIt->second;
+		return true;
 	}
 
 	bool StorageImpl::LoadCasTable(bool logStats, bool alwaysCheckAllFiles, bool* outWasTerminated)
@@ -1407,11 +1009,24 @@ namespace uba
 			return false;
 
 		BinaryReader reader(buffer);
-		u32 version = reader.ReadU32();
-		if (version != CasTableVersion)
+		m_casTableVersion = reader.ReadU32();
+
+
+		#if UBA_TRACK_IS_EXECUTABLE
+		bool checkExecutableBit = true;
+		if (m_casTableVersion == CasTableVersionWithoutIsExecutable)
+		{
+			// We don't want to upgrade cas table version automatically since this machine might swap between branches
+			checkExecutableBit = false;
+		}
+		else
+		#endif
+			
+		if (m_casTableVersion != CasTableVersion)
 		{
 			fileGuard.Execute();
-			m_logger.Info(TC("New CasTable version (%u). Deleting all cas files..."), CasTableVersion);
+			m_logger.Info(TC("New CasTable version v%u (Old %u). Deleting all cas files..."), CasTableVersion, m_casTableVersion);
+			m_casTableVersion = CasTableVersion;
 			DeleteAllCas();
 			loadSaveLock.Leave();
 			if (!SaveCasTable(false, false)) // Save it just to get the version down
@@ -1447,6 +1062,15 @@ namespace uba
 
 				auto insres = m_fileTableLookup.try_emplace(fileNameKey);
 				FileEntry& fileEntry = insres.first->second;
+
+				#if UBA_TRACK_IS_EXECUTABLE
+				if (checkExecutableBit && IsExecutable(casKey))
+				{
+					casKey = AsExecutable(casKey, false);
+					fileEntry.isExecutable = true;
+				}
+				#endif
+
 				fileEntry.verified = false;
 				fileEntry.size = size;
 				fileEntry.lastWritten = lastWritten;
@@ -1490,7 +1114,7 @@ namespace uba
 		if (wasTerminated)
 		{
 			u64 fileTime = 0;
-			FileHandle fh = uba::CreateFileW(isRunningName, 0, 0x00000007, 0x00000003, FILE_FLAG_BACKUP_SEMANTICS);
+			FileHandle fh = uba::CreateFileW(isRunningName, 0, FILE_SHARE_ALL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS);
 			auto fhg = MakeGuard([&]() { uba::CloseFile(isRunningName, fh); });
 			if (fh != InvalidFileHandle)
 				GetFileLastWriteTime(fileTime, fh);
@@ -1520,7 +1144,7 @@ namespace uba
 		if (logStats)
 		{
 			u64 duration = GetTime() - startTime;
-			m_logger.Detail(TC("Database loaded from %s (v%u) in %s (contained %llu entries estimated to %s)"), fileName.data, version, TimeToText(duration).str, m_casLookup.size(), BytesToText(m_casTotalBytes).str);
+			m_logger.Detail(TC("Database loaded from %s (v%u) in %s (contained %llu entries estimated to %s)"), fileName.data, m_casTableVersion, TimeToText(duration).str, m_casLookup.size(), BytesToText(m_casTotalBytes).str);
 		}
 
 		return true;
@@ -1541,6 +1165,9 @@ namespace uba
 		tempFileName.Append(fileName).Append(TCV(".tmp"));
 
 		u32 deleteCount = 0;
+		u32 fileTableSize = 0;
+		u32 casTableSize = 0;
+
 		{
 			FileAccessor tempFile(m_logger, tempFileName.data);
 			if (!tempFile.CreateWrite(false, DefaultAttributes(), 0, m_tempPath.data))
@@ -1567,23 +1194,45 @@ namespace uba
 			auto casLookupSizePtr = (u32*)writer.AllocWrite(4);
 
 			// File table
-			u32 fileTableSize = 0;
-			for (auto& pair : m_fileTableLookup)
+
+			// If we have a million entries in here we likely have lots of old entries we don't care about.
+			// These accumulate over time and never clean up (since there is no way to know what entry belong to what file.
+			// Best is to just wipe it when it gets too big and start from the beginning..
+			// It will force all files cas to be recalculated but it should be really rare.
+			if (m_fileEntryTableWipeThreshold && m_fileEntryTableWipeThreshold < m_fileTableLookup.size())
 			{
-				FileEntry& fileEntry = pair.second;
-				//SCOPED_READ_LOCK(fileEntry.lock, entryLock); // TODO: Remove this? tsan complains about it
-				if (fileEntry.casKey == CasKeyZero || fileEntry.lastWritten == 0 || fileEntry.isTemp || fileEntry.casKey == CasKeyInvalid)
-					continue;
-				writer.WriteStringKey(pair.first);
-				writer.WriteU64(fileEntry.size);
-				writer.WriteU64(fileEntry.lastWritten);
-				writer.WriteCasKey(fileEntry.casKey);
-				++fileTableSize;
+				m_logger.Info(TC("File entry table larger than threshold (%llu/%u), wiping... (Threshold can be tweaked in config)"), m_casLookup.size(), m_fileEntryTableWipeThreshold);
+			}
+			else
+			{
+				#if UBA_TRACK_IS_EXECUTABLE
+				bool useExecutableBit = m_casTableVersion != CasTableVersionWithoutIsExecutable;
+				#endif
+
+				for (auto& pair : m_fileTableLookup)
+				{
+					FileEntry& fileEntry = pair.second;
+					CasKey casKey = fileEntry.casKey;
+					//SCOPED_READ_LOCK(fileEntry.lock, entryLock); // TODO: Remove this? tsan complains about it
+					if (casKey == CasKeyZero || fileEntry.lastWritten == 0 || fileEntry.isTemp || casKey == CasKeyInvalid)
+						continue;
+
+					#if UBA_TRACK_IS_EXECUTABLE
+					if (fileEntry.isExecutable && useExecutableBit)
+						casKey = AsExecutable(casKey, true);
+					#endif
+
+
+					writer.WriteStringKey(pair.first);
+					writer.WriteU64(fileEntry.size);
+					writer.WriteU64(fileEntry.lastWritten);
+					writer.WriteCasKey(casKey);
+					++fileTableSize;
+				}
 			}
 			*fileTableSizePtr = fileTableSize;
 
 			// Cas table
-			u32 casTableSize = 0;
 			CasEntry* last = nullptr;
 			for (CasEntry* it = m_newestAccessed; it; it = it->nextAccessed)
 			{
@@ -1598,6 +1247,12 @@ namespace uba
 						continue;
 					if (DeleteFileW(casFileName.data))
 						++deleteCount;
+					if (casEntry.mappingIsIndependent) // Log files etc could end up here
+					{
+						CloseFileMapping(m_logger, casEntry.mappingHandle, TC("SaveCasTable"));
+						casEntry.mappingHandle = {};
+						casEntry.mappingIsIndependent = false;
+					}
 					continue;
 				}
 
@@ -1624,16 +1279,18 @@ namespace uba
 
 		if (deleteIsRunningfile)
 			DeleteIsRunningFile();
+		else
+			TouchIsRunningFile();
 
 		if (m_overflowReported)
 			m_logger.Info(TC("Session needs at least %s to not overflow."), BytesToText(m_casMaxBytes).str);
 
 		u64 duration = GetTime() - startTime;
-		m_logger.Detail(TC("Database saved in %s (deleted %u dropped cas files)"), TimeToText(duration).str, deleteCount);
+		m_logger.Detail(TC("Database saved in %s (%u file entries, %u cas entries. deleted %u dropped cas files)"), TimeToText(duration).str, fileTableSize, casTableSize, deleteCount);
 		return true;
 	}
 
-	bool StorageImpl::CheckCasContent(u32 workerCount)
+	bool StorageImpl::CheckCasContent()
 	{
 		StringBuffer<> casRoot;
 		casRoot.Append(m_rootDir.data, m_rootDir.count - 1);
@@ -1654,7 +1311,6 @@ namespace uba
 			};
 
 		m_logger.Info(TC("Traverse cas database..."));
-		WorkManagerImpl workManager(workerCount, TC("UbaWrk/ChkCasC"));
 		u32 entryCount = 0;
 		u32 errorCount = 0;
 		u64 newestWrittenError = 0;
@@ -1662,7 +1318,7 @@ namespace uba
 		TraverseAllCasFiles(casRoot.data, [&](const StringBufferBase& fullPath, const DirectoryEntry& e)
 			{
 				++entryCount;
-				workManager.AddWork([&, filePath = fullPath.ToString(), name = TString(e.name), lastWritten = e.lastWritten](const WorkContext&)
+				m_workManager.AddWork([&, filePath = fullPath.ToString(), name = TString(e.name), lastWritten = e.lastWritten](const WorkContext&)
 					{
 						StringBuffer<> timeStr;
 						writeTimeAgo(timeStr, lastWritten);
@@ -1714,7 +1370,7 @@ namespace uba
 			});
 		m_logger.Info(TC("Validating %u entries..."), entryCount);
 
-		workManager.FlushWork();
+		m_workManager.FlushWork();
 
 		StringBuffer<> newestLastWrittenStr;
 		writeTimeAgo(newestLastWrittenStr, newestWrittenError);
@@ -1726,10 +1382,9 @@ namespace uba
 		return true;
 	}
 
-	bool StorageImpl::CheckFileTable(const tchar* searchPath, u32 workerCount)
+	bool StorageImpl::CheckFileTable(const tchar* searchPath)
 	{
 		m_logger.Info(TC("Searching %s to check files against file table..."), searchPath);
-		WorkManagerImpl workManager(workerCount, TC("UbaWrk/ChkFTbl"));
 
 		List<TString> directories;
 		directories.push_back(searchPath);
@@ -1762,7 +1417,7 @@ namespace uba
 					u64 lastWritten = e.lastWritten;
 					u64 size = e.size;
 
-					workManager.AddWork([&, p = path.ToString(), lastWritten, size](const WorkContext&)
+					m_workManager.AddWork([&, p = path.ToString(), lastWritten, size](const WorkContext&)
 						{
 							++foundFiles;
 							StringKey key = ToStringKey(p.data(), p.size());
@@ -1799,7 +1454,7 @@ namespace uba
 						}, 1, TC("CheckFileTable"));
 				});
 		}
-		workManager.FlushWork();
+		m_workManager.FlushWork();
 
 		m_logger.Info(TC("Done. %u errors found. Searched %u files where %u was tracked and %u matched table."), errorCount.load(), foundFiles.load(), trackedFiles.load(), testedFiles.load(), TimeToText(GetTime() - startTime).str);
 
@@ -1843,14 +1498,13 @@ namespace uba
 	{
 		u32 deleteCount = 0;
 
-		WorkManagerImpl workManager(GetLogicalProcessorCount(), TC("UbaWrk/DelCas"));
 		{
 			Atomic<u32> atomicDeleteCount;
 			TraverseDir(m_logger, m_rootDir, [&](const DirectoryEntry& e)
 				{
 					if (!IsDirectory(e.attributes))
 						return;
-					workManager.AddWork([&, name = TString(e.name)](const WorkContext&)
+					m_workManager.AddWork([&, name = TString(e.name)](const WorkContext&)
 						{
 							StringBuffer<> fullPath;
 							fullPath.Append(m_rootDir).Append(name);
@@ -1859,7 +1513,7 @@ namespace uba
 							atomicDeleteCount += deleteCountTemp;
 						}, 1, TC("DeleteAllCas"));
 				});
-			workManager.FlushWork();
+			m_workManager.FlushWork();
 			deleteCount += atomicDeleteCount;
 		}
 
@@ -1928,7 +1582,7 @@ namespace uba
 			if (fileEntry.casKey != CasKeyZero)
 			{
 				UBA_ASSERT(casKeyOverride == CasKeyZero || casKeyOverride == fileEntry.casKey);
- 				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation))
+ 				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, fileEntry.size, fileEntry.lastWritten))
 					return false;
 			}
 			out = fileEntry.casKey;
@@ -1940,6 +1594,7 @@ namespace uba
 		ExternalFileMapping externalMapping;
 
 		u64 fileSize = 0;
+		u64 storedSize = 0;
 		u64 lastWriteTime = 0;
 
 		FileHandle fileHandle = InvalidFileHandle;
@@ -1948,6 +1603,7 @@ namespace uba
 		if (m_externalFileMappingsProvider && m_externalFileMappingsProvider(externalMapping, fileNameKey, fileName))
 		{
 			fileSize = externalMapping.size;
+			storedSize = externalMapping.storedSize;
 			lastWriteTime = externalMapping.lastWriteTime;
 		}
 		else
@@ -1967,7 +1623,16 @@ namespace uba
 				return m_logger.Error(TC("GetFileInformationByHandle failed on %s"), fileName);
 			}
 			fileSize = info.size;
+			storedSize = fileSize;
 			lastWriteTime = info.lastWriteTime;
+
+			#if UBA_TRACK_IS_EXECUTABLE
+			#if PLATFORM_WINDOWS
+			fileEntry.isExecutable = ToView(fileName).EndsWith(TCV(".exe"));
+			#else
+			fileEntry.isExecutable = IsExecutable(info.attributes);
+			#endif
+			#endif
 		}
 
 		if (fileEntry.casKey != CasKeyZero)
@@ -1975,14 +1640,14 @@ namespace uba
 			if (casKeyOverride != CasKeyZero && casKeyOverride != fileEntry.casKey)
 			{
 				fileEntry.casKey = casKeyOverride;
-				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation))
+				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime))
 					return false;
 				out = fileEntry.casKey;
 				return true;
 			}
 			if (fileSize == fileEntry.size && (lastWriteTime && lastWriteTime == fileEntry.lastWritten) && fileEntry.casKey != CasKeyInvalid)
 			{
-				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation))
+				if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime))
 					return false;
 				out = fileEntry.casKey;
 				return true;
@@ -2034,7 +1699,7 @@ namespace uba
 		if (fileEntry.casKey == CasKeyZero)
 			return false;
 
-		if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation))
+		if (!AddCasFile(fileNameKey, fileName, fileEntry.casKey, deferCreation, storedSize, lastWriteTime))
 			return false;
 
 		out = fileEntry.casKey;
@@ -2191,12 +1856,13 @@ namespace uba
 		if (casEntry.verified && casEntry.exists)
 			return true;
 
-		SCOPED_WRITE_LOCK(m_deferredCasCreationLookupLock, deferredLock);
+		SCOPED_FUTEX(m_deferredCasCreationLookupLock, deferredLock);
 		auto findIt = m_deferredCasCreationLookup.find(casKey);
 		if (findIt == m_deferredCasCreationLookup.end())
 			return false;
 		StringKey fileNameKey = findIt->second.fileNameKey;
 		StringBuffer<> deferredCreation(findIt->second.fileName);
+		u64 deferredFileSize = findIt->second.fileSize;
 		for (auto& it2 : findIt->second.names)
 			m_deferredCasCreationLookupByName.erase(it2);
 		m_deferredCasCreationLookup.erase(findIt);
@@ -2204,16 +1870,35 @@ namespace uba
 		if (casEntry.beingWritten)
 			m_logger.Warning(TC("Deferred cas %s is being written from network. This should never happen (%s)"), CasKeyString(casKey).str, deferredCreation.data);
 
+		// TODO: We need to validate that the file is still the same file.
+		// It seems like there can be a race condition with ispc and .generated.h where file content changes
+		// while .generated.h is in the deferred creation lookup.
+		// .. we need to add verification for this and throw an error
+
 		casEntry.verified = true;
 		deferredLock.Leave();
 		WriteResult res;
 		if (!WriteCasFile(res, deferredCreation.data, casKey))
 			return m_logger.Error(TC("Failed to write deferred cas %s (%s)"), CasKeyString(casKey).str, deferredCreation.data);
 
+		if (res.sourceStoredSize != deferredFileSize) // TODO: Should also check last written time
+			m_logger.Warning(TC("Deferred cas %s was deferred with source file size %llu but was read with source file size %llu (%s)"), CasKeyString(casKey).str, deferredFileSize, res.sourceStoredSize, deferredCreation.data);
+
+		bool hasMapping = false;
+		if (res.mappingHandle.IsValid())
+		{
+			casEntry.mappingHandle = res.mappingHandle;
+			casEntry.mappingOffset = res.mappingOffset;
+			casEntry.mappingSize = res.storedSize;
+			casEntry.mappingIsIndependent = res.isIndependent;
+			hasMapping = true;
+		}
+
 		casEntry.exists = true;
 		entryLock.Leave();
 
-		CasEntryWritten(casEntry, res.size);
+		if (!hasMapping)
+			CasEntryWritten(casEntry, res.storedSize);
 		return true;
 	}
 
@@ -2260,7 +1945,7 @@ namespace uba
 			return false;
 		casEntry.exists = true;
 		entryLock.Leave();
-		CasEntryWritten(casEntry, res.size);
+		CasEntryWritten(casEntry, res.storedSize);
 		return true;
 	}
 
@@ -2336,23 +2021,36 @@ namespace uba
 
 		if (forceDelete)
 		{
-			StringBuffer<> casFile;
-			if (!StorageImpl::GetCasFileName(casFile, casKey))
-				return false;
-
 			u64 sizeDeleted = 0;
-			if (DeleteFileW(casFile.data) == 0)
+
+			if (casEntry.mappingHandle.IsValid())
 			{
-				u32 lastError = GetLastError();
-				if (lastError != ERROR_FILE_NOT_FOUND && lastError != ERROR_PATH_NOT_FOUND)
-					return m_logger.Error(TC("Failed to drop cas %s (%s) (%s)"), casFile.data, hint, LastErrorToText(lastError).data);
+				if (casEntry.mappingIsIndependent)
+				{
+					CloseFileMapping(m_logger, casEntry.mappingHandle, TC("DropCasFile"));
+					casEntry.mappingHandle = {};
+					casEntry.mappingIsIndependent = false;
+				}
 			}
 			else
 			{
-				m_casDroppedBytes += casEntry.size;
-				m_casDroppedCount++;
-				//m_logger.Debug(TC("Evicted %s from cache (%llukb)"), casFile, casEntry.size/1024);
-				sizeDeleted = casEntry.size;
+				StringBuffer<> casFile;
+				if (!StorageImpl::GetCasFileName(casFile, casKey))
+					return false;
+
+				if (DeleteFileW(casFile.data) == 0)
+				{
+					u32 lastError = GetLastError();
+					if (lastError != ERROR_FILE_NOT_FOUND && lastError != ERROR_PATH_NOT_FOUND)
+						return m_logger.Error(TC("Failed to drop cas %s (%s) (%s)"), casFile.data, hint, LastErrorToText(lastError).data);
+				}
+				else
+				{
+					m_casDroppedBytes += casEntry.size;
+					m_casDroppedCount++;
+					//m_logger.Debug(TC("Evicted %s from cache (%llukb)"), casFile, casEntry.size/1024);
+					sizeDeleted = casEntry.size;
+				}
 			}
 			casEntry.verified = true;
 			casEntry.exists = false;
@@ -2435,8 +2133,8 @@ namespace uba
 				FileHandle readHandle = InvalidFileHandle;
 				auto rsg = MakeGuard([&](){ if (readHandle != InvalidFileHandle) CloseFile(nullptr, readHandle); });
 
-				u8* compressedData = nullptr;
-				u8* readData = nullptr;
+				const u8* compressedData = nullptr;
+				const u8* readData = nullptr;
 				MappedView mappedView;
 				auto mapViewGuard = MakeGuard([&](){ m_casDataBuffer.UnmapView(mappedView, destination); });
 
@@ -2446,7 +2144,7 @@ namespace uba
 				if (casEntry->mappingHandle.IsValid())
 				{
 					casFile.Append(CasKeyString(actualKey).str);
-					mappedView = m_casDataBuffer.MapView(casEntry->mappingHandle, casEntry->mappingOffset, casEntry->mappingSize, casFile.data);
+					mappedView = m_casDataBuffer.MapView(casEntry->mappingHandle, casEntry->mappingOffset, casEntry->mappingSize, casFile.data, casEntry->mappingIsIndependent);
 					compressedData = mappedView.memory;
 					if (!compressedData)
 						return m_logger.Error(TC("[CopyOrLink] Failed to map view of mapping %s (%s)"), casFile.data, LastErrorToText().data);
@@ -2551,8 +2249,11 @@ namespace uba
 					if (!destinationFile.CreateWrite(allowRead, writeFlags | fileAttributes, decompressedSize, m_tempPath.data))
 						return false;
 					if (decompressedSize)
-						if (!DecompressMemoryToFile(readData, destinationFile, decompressedSize, useNoBuffering))
+					{
+						DecompressWriter w { m_logger, m_bufferSlots, m_workManager, Stats() };
+						if (!w.DecompressMemoryToFile(readData, destinationFile, decompressedSize, useNoBuffering))
 							return false;
+					}
 				}
 				else
 				{
@@ -2654,7 +2355,7 @@ namespace uba
 
 	}
 
-	bool StorageImpl::FakeCopy(const CasKey& casKey, const tchar* destination, u64 size, u64 lastWritten, bool deleteExisting)
+	bool StorageImpl::FakeCopy(const CasKey& casKey, const tchar* destination, u64 size, u64 lastWritten, u32 fileAttributes, bool deleteExisting)
 	{
 		if (deleteExisting) 
 			DeleteFileW(destination);
@@ -2670,16 +2371,28 @@ namespace uba
 		fileEntry.lastWritten = lastWritten;
 		fileEntry.size = size;
 		fileEntry.verified = true;
+		fileEntry.isTemp = deleteExisting; // For now, keep entries created by cache client downloads
+
+		#if UBA_TRACK_IS_EXECUTABLE
+		#if PLATFORM_WINDOWS
+		fileEntry.isExecutable = ToView(destination).EndsWith(TCV(".exe"));
+		#else
+		fileEntry.isExecutable = IsExecutable(fileAttributes);
+		#endif
+		#endif
 		return true;
 	}
 
 	void StorageImpl::ReportFileWrite(StringKey fileNameKey, const tchar* fileName)
 	{
 		// If a defered cas creation is queued up while the source file is about to be modified we need to flush out the cas creation before modifying the file
-		SCOPED_READ_LOCK(m_deferredCasCreationLookupLock, deferredLock);
+		SCOPED_FUTEX_READ(m_deferredCasCreationLookupLock, deferredLock);
 		auto findIt = m_deferredCasCreationLookupByName.find(fileNameKey);
 		if (findIt == m_deferredCasCreationLookupByName.end())
 			return;
+
+		m_logger.Logf(IsDebug ? LogEntryType_Warning : LogEntryType_Info, TC("Flush cas creation of file %s (This should be rare)"), fileName);
+
 		CasKey key = findIt->second;
 		deferredLock.Leave();
 		HasCasFile(key);
@@ -2756,7 +2469,7 @@ namespace uba
 	{
 		StorageStats& stats = Stats();
 		TimerScope ts(stats.calculateCasKey);
-		return uba::CalculateCasKey(fileMem, fileSize, storeCompressed, m_workManager, nullptr);
+		return uba::CalculateCasKey(fileMem, fileSize, storeCompressed, &m_workManager, nullptr);
 	}
 
 
@@ -2782,12 +2495,12 @@ namespace uba
 			}
 			auto udg = MakeGuard([&]() { 
 					if (m_asyncUnmapViewOfFile)
-						m_workManager->AddWork([this, fileData, fileSize, fn = TString(fileName)](const WorkContext&) { UnmapViewOfFile(m_logger, fileData, fileSize, fn.c_str()); }, 1, TC("UnmapFile"));
+						m_workManager.AddWork([this, fileData, fileSize, fn = TString(fileName)](const WorkContext&) { UnmapViewOfFile(m_logger, fileData, fileSize, fn.c_str()); }, 1, TC("UnmapFile"));
 					else
 						UnmapViewOfFile(m_logger, fileData, fileSize, fileName);
 				});
 
-			return uba::CalculateCasKey(fileData, fileSize, storeCompressed, m_workManager, fileName);
+			return uba::CalculateCasKey(fileData, fileSize, storeCompressed, &m_workManager, fileName);
 		}
 
 		CasKeyHasher hasher;
@@ -2808,101 +2521,68 @@ namespace uba
 
 	bool StorageImpl::DecompressFileToMemory(const tchar* fileName, FileHandle fileHandle, u8* dest, u64 decompressedSize, const tchar* writeHint, u64 fileStartOffset)
 	{
-		if (m_workManager && decompressedSize > BufferSlotSize*4) // Arbitrary size threshold. We want to at least catch the pch here
-		{
-			u64 compressedSize;
-			if (!uba::GetFileSizeEx(compressedSize, fileHandle))
-				return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
-			FileMappingHandle fileMapping = uba::CreateFileMappingW(m_logger, fileHandle, PAGE_READONLY, compressedSize, fileName);
-			if (!fileMapping.IsValid())
-				return m_logger.Error(TC("Failed to create file mapping for %s (%s)"), fileName, LastErrorToText().data);
-			auto fmg = MakeGuard([&]() { CloseFileMapping(m_logger, fileMapping, fileName); });
-			u8* fileData = MapViewOfFile(m_logger, fileMapping, FILE_MAP_READ, 0, compressedSize);
-			if (!fileData)
-				return m_logger.Error(TC("Failed to map view of file mapping for %s (%s)"), fileName, LastErrorToText().data);
-			auto udg = MakeGuard([&]() { UnmapViewOfFile(m_logger, fileData, compressedSize, fileName); });
-			
-			u8* readPos = fileData + 8 + fileStartOffset;
-			if (!DecompressMemoryToMemory(readPos, compressedSize, dest, decompressedSize, fileName, writeHint))
-				return false;
-		}
-		else
-		{
-			StorageStats& stats = Stats();
-			u8* slot = m_bufferSlots.Pop();
-			auto _ = MakeGuard([&]() { m_bufferSlots.Push(slot); });
-
-			void* decoderMem = slot + BufferSlotHalfSize;
-			u64 decoderMemSize = BufferSlotHalfSize;
-
-			u64 bytesRead = 8; // We know size has already been read
-
-			u8* readBuffer = slot;
-			u8* writePos = dest;
-			u64 left = decompressedSize;
-			while (left)
-			{
-				u32 sizes[2];
-				if (!ReadFile(m_logger, fileName, fileHandle, sizes, sizeof(u32) * 2))
-				{
-					u64 compressedSize;
-					if (!uba::GetFileSizeEx(compressedSize, fileHandle))
-						return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
-					if (bytesRead + 8 > compressedSize)
-						return m_logger.Error(TC("File %s corrupt. Tried to read 8 bytes. File is smaller than expected (Read: %llu, Size: %llu)"), fileName, bytesRead, compressedSize);
-					return false;
-				}
-				u32 compressedBlockSize = sizes[0];
-				u32 decompressedBlockSize = sizes[1];
-
-				bytesRead += 8;
-
-				if (!ReadFile(m_logger, fileName, fileHandle, readBuffer, compressedBlockSize))
-				{
-					u64 compressedSize;
-					if (!uba::GetFileSizeEx(compressedSize, fileHandle))
-						return m_logger.Error(TC("GetFileSize failed for %s (%s)"), fileName, LastErrorToText().data);
-					if (bytesRead + compressedBlockSize > compressedSize)
-						return m_logger.Error(TC("File %s corrupt. Compressed block size (%u) is larger than what is left of file (%llu)"), fileName, compressedBlockSize, compressedSize - bytesRead);
-					return false;
-				}
-				bytesRead += compressedBlockSize;
-
-				TimerScope ts(stats.decompressToMem);
-				OO_SINTa decompLen = OodleLZ_Decompress(readBuffer, (OO_SINTa)compressedBlockSize, writePos, (OO_SINTa)decompressedBlockSize, OodleLZ_FuzzSafe_Yes, OodleLZ_CheckCRC_No, OodleLZ_Verbosity_None, NULL, 0, NULL, NULL, decoderMem, decoderMemSize);
-				if (decompLen != decompressedBlockSize)
-					return m_logger.Error(TC("Failed to decompress data from file %s at pos %llu"), fileName, decompressedSize - left);
-				writePos += decompressedBlockSize;
-				left -= decompressedBlockSize;
-			}
-		}
-		return true;
+		DecompressWriter w { m_logger, m_bufferSlots, m_workManager, Stats() };
+		return w.DecompressFileToMemory(fileName, fileHandle, dest, decompressedSize, writeHint, fileStartOffset);
 	}
 
-	bool StorageImpl::CreateDirectory(const tchar* dir)
+	bool StorageImpl::CreateDirectory(const tchar* dir, bool* outAlreadyExists)
 	{
-		return m_dirCache.CreateDirectory(m_logger, dir);
+		return m_dirCache.CreateDirectory(m_logger, dir, outAlreadyExists);
 	}
 
 	bool StorageImpl::DeleteCasForFile(const tchar* file)
 	{
-		StringBuffer<> forKey;
-		FixPath(file, nullptr, 0, forKey);
-		if (CaseInsensitiveFs)
-			forKey.MakeLower();
-		StringKey fileNameKey = ToStringKey(forKey);
-
-		SCOPED_READ_LOCK(m_fileTableLookupLock, lookupLock);
-		auto findIt = m_fileTableLookup.find(fileNameKey);
-		if (findIt == m_fileTableLookup.end())
+		FileEntry* fileEntry;
+		if (!GetFileEntry(fileEntry, file) || !fileEntry)
 			return false;
-		FileEntry& fileEntry = findIt->second;
-		lookupLock.Leave();
 
-		SCOPED_FUTEX(fileEntry.lock, entryLock);
-		fileEntry.verified = false;
-
-		return DropCasFile(fileEntry.casKey, true, file);
+		SCOPED_FUTEX(fileEntry->lock, entryLock);
+		fileEntry->verified = false;
+		return DropCasFile(fileEntry->casKey, true, file);
 	}
 
+	bool StorageImpl::GetFileSize(u64& outSize, const CasKey& casKey, const tchar* hint)
+	{
+		SCOPED_READ_LOCK(m_casLookupLock, lookupLock);
+		auto findIt = m_casLookup.find(casKey);
+		if  (findIt == m_casLookup.end())
+			return m_logger.Error(TC("GetCasEntry - Couldn't find cas entry for %s"), hint);
+		CasEntry& casEntry = findIt->second;
+		SCOPED_READ_LOCK(casEntry.lock, casEntryLock);
+		if (!casEntry.mappingHandle.IsValid())
+			return m_logger.Error(TC("Code path only supports mapped cas entries"));
+		if (!IsCompressed(casEntry.key))
+		{
+			outSize = casEntry.mappingSize;
+			return true;
+		}
+		FileMappingScope scope(m_logger);
+		u8* fileMem = scope.MapView(TC("ReadFileSize"), casEntry.mappingHandle, casEntry.mappingOffset, 8, hint);
+		if (!fileMem)
+			return false;
+		outSize = *(u64*)fileMem;
+		return true;
+	}
+
+	bool StorageImpl::GetFileData(void* outData, const CasKey& casKey, const tchar* hint)
+	{
+		SCOPED_READ_LOCK(m_casLookupLock, lookupLock);
+		auto findIt = m_casLookup.find(casKey);
+		if  (findIt == m_casLookup.end())
+			return m_logger.Error(TC("GetCasEntry - Couldn't find cas entry for %s"), hint);
+		CasEntry& casEntry = findIt->second;
+		SCOPED_READ_LOCK(casEntry.lock, casEntryLock);
+		FileMappingScope scope(m_logger);
+		u8* fileMem = scope.MapView(TC("ReadFileSize"), casEntry.mappingHandle, casEntry.mappingOffset, casEntry.mappingSize, hint);
+		if (!fileMem)
+			return false;
+		if (!IsCompressed(casEntry.key))
+		{
+			memcpy(outData, fileMem, casEntry.mappingSize);
+			return true;
+		}
+		u64 decompressedSize = *(u64*)fileMem;
+		fileMem += sizeof(u64);
+		return DecompressMemoryToMemory(fileMem, casEntry.mappingSize, (u8*)outData, decompressedSize, CasKeyString(casEntry.key).str, hint);
+	}
 }
