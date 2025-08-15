@@ -228,6 +228,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleByFilename(const FString& Filename);
 
 	TSharedPtr<struct FAngelscriptClassDesc> GetClass(const FString& ClassName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
+	TSharedPtr<struct FAngelscriptModuleDesc> GetModuleContainingLiteralAsset(const FString& AssetName);
 	TSharedPtr<struct FAngelscriptEnumDesc> GetEnum(const FString& EnumName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 	TSharedPtr<struct FAngelscriptDelegateDesc> GetDelegate(const FString& DelegateName, TSharedPtr<struct FAngelscriptModuleDesc>* FoundInModule = nullptr);
 
@@ -277,6 +278,7 @@ private:
 	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptClassDesc>>> ActiveClassesByName;
 	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptEnumDesc>>> ActiveEnumsByName;
 	TMap<FStringView, TPair<TSharedPtr<struct FAngelscriptModuleDesc>, TSharedPtr<struct FAngelscriptDelegateDesc>>> ActiveDelegatesByName;
+	TMap<FStringView, TSharedPtr<struct FAngelscriptModuleDesc>> ActiveLiteralAssetsByName;
 #endif
 
 	/* Global context pool of contexts that don't belong to a thread right now. */
@@ -1102,6 +1104,9 @@ struct FAngelscriptModuleDesc
 
 	/* List of delegates that will be compiled in this module. */
 	TArray<TSharedRef<FAngelscriptDelegateDesc>> Delegates;
+
+	/* Names of literal assets declared in this module. */
+	TArray<FString> DeclaredLiteralAssets;
 
 	/* Names of functions in this module that should be executed after CDOs for classes are created. */
 	TArray<FString> PostInitFunctions;

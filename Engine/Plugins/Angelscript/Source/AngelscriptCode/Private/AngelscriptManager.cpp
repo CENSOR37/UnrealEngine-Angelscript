@@ -1645,6 +1645,7 @@ void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscr
 #if AS_CAN_HOTRELOAD
 	// Rebuild the full list of all active types
 	ActiveClassesByName.Reset();
+	ActiveLiteralAssetsByName.Reset();
 	ActiveDelegatesByName.Reset();
 	ActiveEnumsByName.Reset();
 
@@ -1673,6 +1674,11 @@ void FAngelscriptManager::SwapInModules(const TArray<TSharedRef<struct FAngelscr
 				TPair<TSharedPtr<FAngelscriptModuleDesc>,TSharedPtr<FAngelscriptEnumDesc>>{
 					Module, Enum
 			});
+		}
+
+		for (auto& AssetName : Module->DeclaredLiteralAssets)
+		{
+			ActiveLiteralAssetsByName.Add(AssetName, Module);
 		}
 	}
 
@@ -3381,6 +3387,19 @@ TSharedPtr<FAngelscriptDelegateDesc> FAngelscriptManager::GetDelegate(const FStr
 	if (FoundInModule != nullptr)
 		*FoundInModule = nullptr;
 	return nullptr;
+}
+
+TSharedPtr<struct FAngelscriptModuleDesc> FAngelscriptManager::GetModuleContainingLiteralAsset(const FString& AssetName)
+{
+#if AS_CAN_HOTRELOAD
+	auto* FoundEntry = ActiveLiteralAssetsByName.Find(AssetName);
+	if (FoundEntry != nullptr)
+		return *FoundEntry;
+	else
+		return nullptr;
+#else
+	return nullptr;
+#endif
 }
 
 bool FAngelscriptFunctionDesc::SignatureMatches(TSharedPtr<FAngelscriptFunctionDesc> OtherFunction, bool bCheckNames) const

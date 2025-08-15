@@ -162,6 +162,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 
 	TArray<FFile> Files;
 	TMap<FString, TSharedPtr<FAngelscriptClassDesc>> PreprocessingClasses;
+	TMap<FString, TSharedPtr<FAngelscriptModuleDesc>> PreprocessingLiteralAssets;
 
 	bool IsPreprocessingModule(const FString& ModuleName);
 	TSharedPtr<FAngelscriptClassDesc> GetClassDescFor(const FString& ClassName);
@@ -233,6 +234,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void StripCommentsFromLine(FString& Line);
 
 	FString GetPushArgumentSuffix(const FString& Type);
+	int GetLineNumberFromCodeOffset(const FString& Code, int Offset);
 
 	UAngelscriptSettings* ConfigSettings;
 };

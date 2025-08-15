@@ -2535,6 +2535,7 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 	Manager.ModulesByScriptModule.Empty();
 #if AS_CAN_HOTRELOAD
 	Manager.ActiveClassesByName.Empty();
+	Manager.ActiveLiteralAssetsByName.Empty();
 	Manager.ActiveDelegatesByName.Empty();
 	Manager.ActiveEnumsByName.Empty();
 #endif

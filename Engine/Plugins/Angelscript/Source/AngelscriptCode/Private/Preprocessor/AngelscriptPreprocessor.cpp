@@ -3692,6 +3692,17 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 	File.ProcessedCode = NewCode;
 }
 
+int FAngelscriptPreprocessor::GetLineNumberFromCodeOffset(const FString& Code, int Offset)
+{
+	int Lines = 1;
+	for (int i = 0, Count = Code.Len(); i < Count && i < Offset; ++i)
+	{
+		if (Code[i] == '\n')
+			Lines += 1;
+	}
+	return Lines;
+}
+
 void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 {
 	static const FRegexPattern LiteralAssetsPattern(TEXT("asset\\s+([A-Za-z0-9_]+)\\s+of\\s+([A-Za-z0-9_]+)\\s*($|\\r|\\n)"));
@@ -3711,6 +3722,35 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 
 		FString AssetName = MatchSettings.GetCaptureGroup(1);
 		FString SettingsType = MatchSettings.GetCaptureGroup(2);
+
+		if (File.Module->DeclaredLiteralAssets.Contains(AssetName))
+		{
+			int AssetLineNumber = GetLineNumberFromCodeOffset(NewCode, NewCode.Len());
+			LineError(File, AssetLineNumber, FString::Printf(TEXT("Literal asset %s is already declared in this module"), *AssetName));
+			bHasError = true;
+		}
+		else if (auto* PreprocessingModule = PreprocessingLiteralAssets.Find(AssetName))
+		{
+			int AssetLineNumber = GetLineNumberFromCodeOffset(NewCode, NewCode.Len());
+			LineError(File, AssetLineNumber, FString::Printf(TEXT("Cannot declare literal asset %s in module %s. An asset with this name already exists in module %s."),
+				*AssetName, *File.Module->ModuleName, *(*PreprocessingModule)->ModuleName));
+			bHasError = true;
+		}
+		else
+		{
+			auto ExistingModule = FAngelscriptManager::Get().GetModuleContainingLiteralAsset(AssetName);
+			if (ExistingModule.IsValid())
+			{
+				// If we're not preprocessing this module, and the class already exists, error.
+				if (!IsPreprocessingModule(ExistingModule->ModuleName))
+				{
+					int AssetLineNumber = GetLineNumberFromCodeOffset(NewCode, NewCode.Len());
+					LineError(File, AssetLineNumber, FString::Printf(TEXT("Cannot declare literal asset %s in module %s. An asset with this name already exists in module %s."),
+						*AssetName, *File.Module->ModuleName, *ExistingModule->ModuleName));
+					bHasError = true;
+				}
+			}
+		}
 
 		const TCHAR* FormatStr =
 			TEXT("{Type} __Asset_{Name};")
@@ -3737,6 +3777,8 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 
 		// Execute the getter as a postinit function so we ensure the asset is created
 		File.Module->PostInitFunctions.Add(TEXT("Get") + AssetName);
+		File.Module->DeclaredLiteralAssets.Add(AssetName);
+		PreprocessingLiteralAssets.Add(AssetName, File.Module);
 	}
 
 	// If no matches were found at all, don't need to do anything
