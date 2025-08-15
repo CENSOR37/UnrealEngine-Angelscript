@@ -8,6 +8,8 @@
 #include "Runtime/UMG/Public/Blueprint/UserWidget.h"
 
 #include "Slate/SlateBrushAsset.h"
+#include "Brushes/SlateImageBrush.h"
+#include "Brushes/SlateColorBrush.h"
 #include "Brushes/SlateNoResource.h"
 #include "Rendering/DrawElements.h"
 #include "Styling/CoreStyle.h"
@@ -85,13 +87,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 	FPaintContext_.Method("FLinearColor GetStyleColor(const FName& Color) const",
 	[](FPaintContext& PaintContext, const FName& ColorName) -> FLinearColor
 	{
-		return FCoreStyle::Get().GetColor(ColorName);
+		return FAppStyle::Get().GetColor(ColorName);
 	});
 
 	FPaintContext_.Method("const FSlateBrush& GetStyleBrush(const FName& Brush) const",
 	[](FPaintContext& PaintContext, const FName& BrushName) -> const FSlateBrush&
 	{
-		const FSlateBrush* Brush = FCoreStyle::Get().GetBrush(BrushName);
+		const FSlateBrush* Brush = FAppStyle::Get().GetBrush(BrushName);
 		if (Brush != nullptr)
 		{
 			return *Brush;
@@ -280,4 +282,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 	if (Function_GetIsVisible != nullptr)
 		Function_GetIsVisible->SetMetaData(TEXT("NotInAngelscript"), TEXT("true"));
 #endif
+
+	auto FSlateBrush_ = FAngelscriptBinds::ExistingClass("FSlateBrush");
+	FSlateBrush_.ImplicitConstructor("void f(const FName& BrushStyleName)", [](FSlateBrush* Brush, const FName& BrushStyleName)
+	{
+		const FSlateBrush* StyleBrush = FAppStyle::Get().GetOptionalBrush(BrushStyleName);
+		if (StyleBrush != nullptr)
+			new(Brush) FSlateBrush(*StyleBrush);
+		else
+			new(Brush) FSlateBrush();
+	});
+	FSlateBrush_.ImplicitConstructor("void f(const FLinearColor& Color)", [](FSlateBrush* Brush, const FLinearColor& Color)
+	{
+		new(Brush) FSlateColorBrush(Color);
+	});
+	FSlateBrush_.Constructor("void f(UTexture2D Texture, const FVector2D& ImageSize, const FLinearColor& Tint = FLinearColor::White)",
+	[](FSlateBrush* Brush, UTexture2D* Texture, const FVector2D& ImageSize, const FLinearColor& Tint)
+	{
+		new(Brush) FSlateImageBrush(Texture, FVector2f(ImageSize), Tint);
+	});
+	FSlateBrush_.Constructor("void f(UMaterialInterface Material, const FVector2D& ImageSize, const FLinearColor& Tint = FLinearColor::White)",
+	[](FSlateBrush* Brush, UMaterialInterface* Material, const FVector2D& ImageSize, const FLinearColor& Tint)
+	{
+		new(Brush) FSlateImageBrush(Material, FVector2f(ImageSize), Tint);
+	});
 });
