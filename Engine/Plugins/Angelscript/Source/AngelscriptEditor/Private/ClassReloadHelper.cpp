@@ -10,6 +10,7 @@
 #include "K2Node_Event.h"
 #include "K2Node_MacroInstance.h"
 #include "Kismet2/ReloadUtilities.h"
+#include "IPlacementModeModule.h"
 
 #include "Modules/ModuleManager.h"
 #include "PropertyEditorModule.h"
@@ -376,6 +377,12 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 		Database.RefreshAssetActions(ChangedEnum);
 	for (UEnum* ChangedEnum : NewEnums)
 		Database.RefreshAssetActions(ChangedEnum);
+
+	// If we added any new classes, reflesh the placement mode list so the actors are added right away
+	if (NewClasses.Num() != 0)
+	{
+		IPlacementModeModule::Get().OnAllPlaceableAssetsChanged().Broadcast();
+	}
 }
 
 void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
