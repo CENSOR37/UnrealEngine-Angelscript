@@ -471,13 +471,18 @@ void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
 		ScriptRelativePath.ParseIntoArray(Subfolders, TEXT("/"), true);
 		
 		FString InitialDirectory = TEXT("/Game");
+		FString DiskDirectory = FPaths::ProjectContentDir();
 		for (int i = Subfolders.Num() - 2; i >= 0; --i)
 		{
 			FString TestDirectory = InitialDirectory;
+			FString TestDiskPath = DiskDirectory;
 			for (int n = 0; n <= i; ++n)
+			{
 				TestDirectory = TestDirectory / Subfolders[n];
+				TestDiskPath = TestDiskPath / Subfolders[n];
+			}
 
-			if (AssetRegistry.HasAssets(*TestDirectory, true))
+			if (AssetRegistry.HasAssets(*TestDirectory, true) || IFileManager::Get().DirectoryExists(*TestDiskPath))
 			{
 				InitialDirectory = TestDirectory;
 				break;
