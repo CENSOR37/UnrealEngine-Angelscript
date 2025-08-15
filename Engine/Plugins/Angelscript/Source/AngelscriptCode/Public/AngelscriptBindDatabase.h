@@ -10,7 +10,7 @@ struct FAngelscriptPropertyBind
 {
 	FString Declaration;
 	FString UnrealPath;
-	FString GeneratedName;
+	FString PropertyName;
 	bool bCanWrite = false;
 	bool bCanRead = false;
 	bool bCanEdit = false;
@@ -28,7 +28,7 @@ struct FAngelscriptPropertyBind
 		Archive << Data.bCanEdit;
 		Archive << Data.bGeneratedGetter;
 		Archive << Data.bGeneratedSetter;
-		Archive << Data.GeneratedName;
+		Archive << Data.PropertyName;
 		Archive << Data.bGeneratedHandle;
 		Archive << Data.bGeneratedUnresolvedObject;
 		return Archive;
@@ -120,7 +120,7 @@ struct FAngelscriptClassHeader
 	}
 };
 
-class FAngelscriptBindDatabase
+class ANGELSCRIPTCODE_API FAngelscriptBindDatabase
 {
 public:
 
@@ -139,8 +139,13 @@ public:
 	TArray<class UDelegateFunction*> BoundDelegateFunctions;
 
 	TMap<UObject*, FString> HeaderLinks;
+	TMap<FStringView, FStringView> BindingNameUnrealPaths;
+	TMap<FString, FString> BindDatabaseNamingData;
 
 	static FString GetSourceHeader(UField* Field);
+	static FString GetPropertyBoundName(FProperty* Property);
+	static FString GetClassBoundName(UClass* Class);
+	static FString GetNamingData(FString Key, FString EditorName);
 
 private:
 	void Serialize(FArchive& Archive);

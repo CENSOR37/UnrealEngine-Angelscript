@@ -770,7 +770,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 
 			if (DBProp.bGeneratedSetter || DBProp.bGeneratedGetter)
 			{
-				const FString& PropertyName = DBProp.GeneratedName;
+				const FString& PropertyName = DBProp.PropertyName;
 				const FString& PropertyType = DBProp.Declaration;
 
 				if (DBProp.bGeneratedGetter)
@@ -1311,7 +1311,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly) && (DBProp.bGeneratedGetter || DBProp.bGeneratedSetter))
 			{
 				DBProp.Declaration = AccessorType;
-				DBProp.GeneratedName = PropertyName;
+				DBProp.PropertyName = PropertyName;
 				DBProperties.Add(DBProp);
 			}
 		}
@@ -1323,6 +1323,7 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 
 			// Simple declarations can be stored in the database by declaration
 			DBProp.Declaration = Declaration;
+			DBProp.PropertyName = PropertyName;
 
 			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
 				DBProperties.Add(DBProp);

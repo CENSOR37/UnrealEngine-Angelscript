@@ -17,11 +17,15 @@ void FAngelscriptBindDatabase::Serialize(FArchive& Archive)
 {
 	Archive << Structs;
 	Archive << Classes;
+	Archive << BindDatabaseNamingData;
 }
 
 void FAngelscriptBindDatabase::Clear()
 {
 	Structs.Empty();
+	Classes.Empty();
+	BindingNameUnrealPaths.Empty();
+	BindDatabaseNamingData.Empty();
 }
 
 void FAngelscriptBindDatabase::Save(const FString& Path)
@@ -105,6 +109,24 @@ void FAngelscriptBindDatabase::Load(const FString& Path, bool bGeneratingPrecomp
 		{
 			UE_LOG(Angelscript, Fatal, TEXT("Unable to load script bind database, Script/Binds.Cache file is missing or old. This will cause script compilation and execution to fail."));
 		}
+
+		// Cache binding names for each unreal path
+		for (auto& DBStruct : Structs)
+		{
+			BindingNameUnrealPaths.Add(DBStruct.UnrealPath, DBStruct.TypeName);
+
+			for (auto& Property : DBStruct.Properties)
+				BindingNameUnrealPaths.Add(Property.UnrealPath, Property.PropertyName);
+		}
+
+		for (auto& DBClass : Classes)
+		{
+			BindingNameUnrealPaths.Add(DBClass.UnrealPath, DBClass.TypeName);
+
+			for (auto& Property : DBClass.Properties)
+				BindingNameUnrealPaths.Add(Property.UnrealPath, Property.PropertyName);
+		}
+
 	}
 
 #if AS_CAN_GENERATE_JIT
@@ -142,4 +164,48 @@ FString FAngelscriptBindDatabase::GetSourceHeader(UField* Field)
 #endif
 
 	return TEXT("");
+}
+
+FString FAngelscriptBindDatabase::GetPropertyBoundName(FProperty* Property)
+{
+#if WITH_EDITOR
+	return Property->GetName();
+#else
+	FStringView* BoundName = FAngelscriptBindDatabase::Get().BindingNameUnrealPaths.Find(Property->GetPathName());
+	if (ensure(BoundName != nullptr))
+		return FString(*BoundName);
+	else
+		return TEXT("");
+#endif
+}
+
+FString FAngelscriptBindDatabase::GetClassBoundName(UClass* Class)
+{
+#if WITH_EDITOR
+	return Class->GetPrefixCPP() + Class->GetName();
+#else
+	FStringView* BoundName = FAngelscriptBindDatabase::Get().BindingNameUnrealPaths.Find(Class->GetPathName());
+	if (ensure(BoundName != nullptr))
+	{
+		return FString(*BoundName);
+	}
+	else
+	{
+		return TEXT("");
+	}
+#endif
+}
+
+FString FAngelscriptBindDatabase::GetNamingData(FString Key, FString EditorName)
+{
+#if WITH_EDITOR
+	FAngelscriptBindDatabase::Get().BindDatabaseNamingData.Add(Key, EditorName);
+	return EditorName;
+#else
+	if (FString* Value = FAngelscriptBindDatabase::Get().BindDatabaseNamingData.Find(Key))
+		return *Value;
+
+	ensure(false);
+	return EditorName;
+#endif
 }
