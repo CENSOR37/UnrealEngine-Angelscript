@@ -27,16 +27,6 @@ class UObject;
 class UPackage;
 class UScriptStruct;
 
-// HAZE FIX(LV): Angelscript
-#define WITH_PEROBJECT_DEBUGVALUES (!UE_BUILD_TEST && !UE_BUILD_SHIPPING)
-#if WITH_PEROBJECT_DEBUGVALUES
-struct FDebugValue
-{
-	virtual ~FDebugValue() {}
-};
-#endif
-// END HAZE FIX
-
 namespace UE::CoreUObject::Private
 {
 	struct FObjectHandleUtils;
@@ -374,14 +364,6 @@ private:
 
 	/** Object this object resides in. */
 	ObjectPtr_Private::TNonAccessTrackedObjectPtr<UObject>						OuterPrivate;
-
-// HAZE FIX(LV): Angelscript per-object debug values
-#if WITH_PEROBJECT_DEBUGVALUES
-public:
-	FDebugValue* Debug;
-#endif
-private:
-// END HAZE FIX
 
 	friend class FBlueprintCompileReinstancer;
 	friend class FVerseObjectClassReplacer;

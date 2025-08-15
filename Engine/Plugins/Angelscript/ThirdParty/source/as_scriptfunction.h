@@ -222,8 +222,6 @@ public:
 	void                *SetUserData(void *userData, asPWORD type);
 	void                *GetUserData() const { return userData; }
 
-	void* DebugPrototypePtr = nullptr;
-
 public:
 	//-----------------------------------
 	// Internal methods

@@ -1,8 +1,6 @@
 #pragma once
 
 #include "AngelscriptType.h"
-#include "AngelscriptDebugValue.h"
-#include "Helper_Reification.h"
 
 #include "UObject/UnrealType.h"
 #include "UObject/ScriptMacros.h"
@@ -58,19 +56,6 @@ struct TAngelscriptPODType : FAngelscriptType
 		{
 			return 0;
 		}
-	}
-
-	FASDebugValue* CreateDebugValue(const FAngelscriptTypeUsage& Usage, FDebugValuePrototype& Values, int32 Offset) const override
-	{
-		if(Usage.bIsReference)
-			return Values.Create<TDebug<NativeType*>>(Offset);
-		else
-			return Values.Create<TDebug<NativeType>>(Offset);
-	}
-
-	int32 GetReifyType(const FAngelscriptTypeUsage& Usage) const
-	{
-		return ::GetReifyType<NativeType>();
 	}
 };
 

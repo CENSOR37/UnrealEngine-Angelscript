@@ -3,7 +3,6 @@
 #include "CoreMinimal.h"
 
 #include "AngelscriptManager.h"
-#include "AngelscriptDebugValue.h"
 #include "AngelscriptInclude.h"
 
 #include "ASClass.generated.h"
@@ -53,8 +52,6 @@ public:
 		FScopeSetDefaultConstructorOuter(UObject* NewOuter);
 		~FScopeSetDefaultConstructorOuter();
 	};
-
-	FDebugValuePrototype DebugValues;
 
 	UASClass(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
 

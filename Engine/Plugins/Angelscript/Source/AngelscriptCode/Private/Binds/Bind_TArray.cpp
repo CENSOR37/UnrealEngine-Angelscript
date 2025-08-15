@@ -5,8 +5,6 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptSort.h"
 
-#include "Helper_Reification.h"
-
 #include "ClassGenerator/ASClass.h"
 
 #include "Containers/ScriptArray.h"
@@ -312,90 +310,6 @@ bool FAngelscriptArrayType::IsValueEqualForHotReload(const FAngelscriptTypeUsage
 	}
 
 	return true;
-}
-
-template<typename T>
-struct TNativeDebugArray : FASDebugValue
-{
-	TArray<T>* Value;
-
-	TNativeDebugArray(SIZE_T Offset)
-		: Value((TArray<T>*)(void*)Offset)
-	{
-	}
-
-	void Instantiate(void* ForObject) override
-	{
-		Value = (TArray<T>*)((SIZE_T)Value + (SIZE_T)ForObject);
-	}
-};
-
-struct FGenericDebugArray : FASDebugValue
-{
-	FScriptArray* Value;
-	int32 ElementSize;
-
-	FGenericDebugArray(SIZE_T Offset, int32 InElementSize)
-		: Value((FScriptArray*)(void*)Offset)
-		, ElementSize(InElementSize)
-	{
-	}
-
-	void Instantiate(void* ForObject) override
-	{
-		Value = (FScriptArray*)((SIZE_T)Value + (SIZE_T)ForObject);
-	}
-};
-
-template<typename T>
-struct TNativeDebugArrayPtr : FASDebugValue
-{
-	TArray<T>** Value;
-
-	TNativeDebugArrayPtr(SIZE_T Offset)
-		: Value((TArray<T>**)(void*)Offset)
-	{
-	}
-
-	void Instantiate(void* ForObject) override
-	{
-		Value = (TArray<T>**)((SIZE_T)Value + (SIZE_T)ForObject);
-	}
-};
-
-struct FGenericDebugArrayPtr : FASDebugValue
-{
-	FScriptArray** Value;
-	int32 ElementSize;
-
-	FGenericDebugArrayPtr(SIZE_T Offset, int32 InElementSize)
-		: Value((FScriptArray**)(void*)Offset)
-		, ElementSize(InElementSize)
-	{
-	}
-
-	void Instantiate(void* ForObject) override
-	{
-		Value = (FScriptArray**)((SIZE_T)Value + (SIZE_T)ForObject);
-	}
-};
-
-FASDebugValue* FAngelscriptArrayType::CreateDebugValue(const FAngelscriptTypeUsage& Usage, FDebugValuePrototype& Values, int32 Offset) const
-{
-	if (Usage.SubTypes.Num() != 1)
-		return nullptr;
-	if (Usage.bIsReference)
-	{
-		return ReifyDebugValueTemplate<TNativeDebugArrayPtr, FGenericDebugArrayPtr>(
-			Usage.SubTypes[0].GetReifyType(), Values, Offset,
-			Usage.SubTypes[0].GetValueSize());
-	}
-	else
-	{
-		return ReifyDebugValueTemplate<TNativeDebugArray, FGenericDebugArray>(
-			Usage.SubTypes[0].GetReifyType(), Values, Offset,
-			Usage.SubTypes[0].GetValueSize());
-	}
 }
 
 bool FAngelscriptArrayType::GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const

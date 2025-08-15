@@ -322,7 +322,7 @@ void FAngelscriptManager::Initialize_AnyThread()
 	Engine->SetEngineProperty(asEP_RETURN_LINE_INFO, 1);
 #endif
 
-#if !WITH_AS_DEBUGSERVER && !WITH_AS_DEBUGVALUES
+#if !WITH_AS_DEBUGSERVER
 	Engine->SetEngineProperty(asEP_BUILD_WITHOUT_LINE_CUES, 1);
 #endif
 
@@ -594,7 +594,7 @@ asCContext* FAngelscriptManager::CreateContext()
 	// Create a new context
 	auto* Context = (asCContext*)Engine->CreateContext();
 	Context->SetExceptionCallback(asFUNCTION(LogAngelscriptException), 0, asCALL_CDECL);
-#if WITH_AS_DEBUGVALUES || WITH_AS_DEBUGSERVER
+#if WITH_AS_DEBUGSERVER
 	Context->SetLineCallback(AngelscriptLineCallback);
 	Context->SetStackPopCallback(AngelscriptStackPopCallback);
 #endif
@@ -3859,95 +3859,8 @@ FAngelscriptManager::FAngelscriptDebugStack& GetStack(asIScriptContext* Context)
 	return *(FAngelscriptManager::FAngelscriptDebugStack*)Ctx->DebugFramePtr;
 }
 
-FDebugValuePrototype* GetDebugPrototype(asIScriptFunction* Function)
-{
-	asCScriptFunction* Func = (asCScriptFunction*)Function;
-	if (Func->DebugPrototypePtr != nullptr)
-		return (FDebugValuePrototype*)Func->DebugPrototypePtr;
-	if (Func->scriptData == nullptr)
-		return nullptr;
-
-	FDebugValuePrototype* Proto = new FDebugValuePrototype;
-
-	int32 VarCount = Function->GetVarCount();
-	for (int32 i = 0; i < VarCount; ++i)
-	{
-		const char* VarName;
-		int VarTypeId;
-
-		Function->GetVar(i, &VarName, &VarTypeId);
-
-		FAngelscriptTypeUsage Type = FAngelscriptTypeUsage::FromTypeId(VarTypeId);
-		if (!Type.IsValid())
-			continue;
-
-		int32 Offset = Func->scriptData->variables[i]->stackOffset;
-		if( (Func->scriptData->variables[i]->type.IsObject() && !Func->scriptData->variables[i]->type.IsObjectHandle()) || (Offset <= 0) )
-		{
-			// Determine if the object is really on the heap
-			bool onHeap = false;
-			if( Func->scriptData->variables[i]->type.IsObject() &&
-				!Func->scriptData->variables[i]->type.IsObjectHandle() )
-			{
-				onHeap = true;
-				if( Func->scriptData->variables[i]->type.GetTypeInfo()->GetFlags() & asOBJ_VALUE )
-				{
-					for( asUINT n = 0; n < Func->scriptData->objVariablePos.GetLength(); n++ )
-					{
-						if( Func->scriptData->objVariablePos[n] == Offset )
-						{
-							onHeap = n < Func->scriptData->objVariablesOnHeap;
-							break;
-						}
-					}
-				}
-			}
-
-			// If it wasn't an object on the heap, then check if it is a reference parameter
-			if( !onHeap && Offset <= 0 )
-			{
-				// Determine what function argument this position matches
-				int stackPos = 0;
-				if( Func->objectType )
-					stackPos -= AS_PTR_SIZE;
-
-				if( Func->DoesReturnOnStack() )
-					stackPos -= AS_PTR_SIZE;
-
-				for( asUINT n = 0; n < Func->parameterTypes.GetLength(); n++ )
-				{
-					if( stackPos == Offset )
-					{
-						// The right argument was found. Is this a reference parameter?
-						if( Func->inOutFlags[n] != asTM_NONE )
-							onHeap = true;
-						break;
-					}
-
-					stackPos -= Func->parameterTypes[n].GetSizeOnStackDWords();
-				}
-			}
-
-			// Heap variables are references on the stack
-			if (onHeap)
-				Type.bIsReference = true;
-		}
-
-		FASDebugValue* DebugValue = Type.CreateDebugValue(*Proto, -Offset * 4);
-		if (DebugValue != nullptr)
-			DebugValue->Name = FName(ANSI_TO_TCHAR(VarName));
-	}
-
-	Func->DebugPrototypePtr = Proto;
-	return Proto;
-}
-
 FAngelscriptManager::FAngelscriptDebugFrame::~FAngelscriptDebugFrame()
 {
-#if WITH_AS_DEBUGVALUES
-	if (Variables != nullptr)
-		Prototype->Free(Variables);
-#endif
 }
 
 void FAngelscriptManager::UpdateLineCallbackState()
@@ -3975,7 +3888,7 @@ void FAngelscriptManager::UpdateLineCallbackState()
 	}
 #endif
 
-#if WITH_AS_DEBUGVALUES
+#if AS_DEBUG_GANGELSCRIPTSTACK
 	bEverRunLineCallback = true;
 	bAlwaysRunLineCallback = true;
 #endif
@@ -3998,7 +3911,7 @@ void AngelscriptLineCallback(asCContext* Context)
 
 	FAngelscriptManager& AngelscriptManager = FAngelscriptManager::Get();
 
-#if WITH_AS_DEBUGVALUES
+#if AS_DEBUG_GANGELSCRIPTSTACK
 	auto& Stack = GetStack(Context);
 	GAngelscriptStack = &Stack;
 
@@ -4018,31 +3931,16 @@ void AngelscriptLineCallback(asCContext* Context)
 			Frame.ScriptFunction = Context->GetFunction(i);
 			Frame.LineNumber = Context->GetLineNumber(i, nullptr, &Frame.File);
 
-			if (Frame.Prototype && Frame.Variables)
-			{
-				Frame.Prototype->Free(Frame.Variables);
-				Frame.Variables = nullptr;
-			}
-
 			if (Frame.ScriptFunction != nullptr)
 			{
 				Frame.Function = Frame.ScriptFunction->GetName();
 				auto* ScriptClass = Frame.ScriptFunction->GetObjectType();
 				Frame.Class = ScriptClass ? ScriptClass->GetName() : nullptr;
-
-				Frame.Prototype = GetDebugPrototype(Frame.ScriptFunction);
-				if (Frame.Prototype != nullptr)
-				{
-					Frame.Variables = (FDebugValues*)Frame.Prototype->Instantiate(
-						((asCContext*)Context)->GetStackFrame(i)
-					);
-				}
 			}
 			else
 			{
 				Frame.Function = nullptr;
 				Frame.Class = nullptr;
-				Frame.Prototype = nullptr;
 			}
 
 			Frame.This = (UObject*)Context->GetThisPointer(i);

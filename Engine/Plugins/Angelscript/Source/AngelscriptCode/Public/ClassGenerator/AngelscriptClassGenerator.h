@@ -216,7 +216,6 @@ private:
 	void ReinitializeScriptObject(class asCScriptObject* ScriptObject, UASClass* NewClass, class asCObjectType* ObjectTypeToConstruct);
 
 	void DetectAngelscriptReferences(TSharedPtr<FAngelscriptClassDesc> Class);
-	void CreateDebugValuePrototype(TSharedPtr<FAngelscriptClassDesc> Class);
 
 	void FinalizeClass(FModuleData& ModuleData, FClassData& ClassData);
 	void FinalizeActorClass(FModuleData& ModuleData, TSharedPtr<FAngelscriptClassDesc> ClassDesc);

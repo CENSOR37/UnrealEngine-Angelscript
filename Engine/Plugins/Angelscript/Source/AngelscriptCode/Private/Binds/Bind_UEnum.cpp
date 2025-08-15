@@ -2,7 +2,6 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptDocs.h"
 #include "AngelscriptType.h"
-#include "AngelscriptDebugValue.h"
 #include "AngelscriptBindDatabase.h"
 
 #include "UObject/UObjectIterator.h"
@@ -232,14 +231,6 @@ struct FEnumType : FAngelscriptType
 	uint32 GetHash(const FAngelscriptTypeUsage& Usage, const void* Address) const
 	{
 		return GetTypeHash(*(uint8*)Address);
-	}
-
-	FASDebugValue* CreateDebugValue(const FAngelscriptTypeUsage& Usage, FDebugValuePrototype& Values, int32 Offset) const override
-	{
-		if(Usage.bIsReference)
-			return Values.Create<TDebug<uint8*>>(Offset);
-		else
-			return Values.Create<TDebug<uint8>>(Offset);
 	}
 
 	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override

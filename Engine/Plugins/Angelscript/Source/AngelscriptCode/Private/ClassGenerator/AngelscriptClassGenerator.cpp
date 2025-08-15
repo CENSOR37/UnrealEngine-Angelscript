@@ -23,7 +23,6 @@
 #include "Engine/UserDefinedEnum.h"
 
 #include "AngelscriptType.h"
-#include "AngelscriptDebugValue.h"
 #include "AngelscriptInclude.h"
 #include "AngelscriptSettings.h"
 #include "Binds/Helper_FunctionSignature.h"
@@ -3486,10 +3485,6 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	// Some properties should be refcounted but are not UProperties, detect them now
 	DetectAngelscriptReferences(ClassDesc);
 
-#if WITH_AS_DEBUGVALUES
-	CreateDebugValuePrototype(ClassDesc);
-#endif
-
 	// Tell the hot-reloader to replace the old class
 	if (ReplacedClass != nullptr)
 	{
@@ -4084,10 +4079,6 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			CheckClass->AssembleReferenceTokenStream(true);
 		}
 	}, true);
-
-#if WITH_AS_DEBUGVALUES
-	CreateDebugValuePrototype(ClassDesc);
-#endif
 
 	struct FRawUnrealPropertyType : public FAngelscriptType
 	{
@@ -4688,38 +4679,6 @@ void FAngelscriptClassGenerator::DetectAngelscriptReferences(TSharedPtr<FAngelsc
 	{
 		UE::GC::FSchemaView View(Schema.Build(GetARO(Class)), UE::GC::EOrigin::Other);
 		Class->ReferenceSchema.Set(View);
-	}
-}
-
-void FAngelscriptClassGenerator::CreateDebugValuePrototype(TSharedPtr<FAngelscriptClassDesc> ClassDesc)
-{
-	UASClass* Class = (UASClass*)ClassDesc->Class;
-	asITypeInfo* ScriptType = (asITypeInfo*)Class->ScriptTypePtr;
-	if (ScriptType == nullptr)
-		return;
-
-	int32 CodeClassSize = 0;
-	if (ClassDesc->CodeSuperClass != nullptr)
-		CodeClassSize = ClassDesc->CodeSuperClass->GetPropertiesSize();
-
-	Class->DebugValues.Reset();
-
-	for (int32 i = 0, PropertyCount = ScriptType->GetPropertyCount(); i < PropertyCount; ++i)
-	{
-		const char* Name;
-		int PropertyOffset;
-		int TypeId;
-
-		ScriptType->GetProperty(i, &Name, &TypeId, nullptr, nullptr, &PropertyOffset);
-
-		// Don't need to create debug values for code properties
-		if (PropertyOffset < CodeClassSize)
-			continue;
-
-		FAngelscriptTypeUsage PropertyType = FAngelscriptTypeUsage::FromProperty(ScriptType, i);
-		FASDebugValue* Value = PropertyType.CreateDebugValue(Class->DebugValues, PropertyOffset);
-		if (Value != nullptr)
-			Value->Name = FName(ANSI_TO_TCHAR(Name));
 	}
 }
 

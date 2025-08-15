@@ -14,6 +14,7 @@
 #define AS_PRINT_STATS (!UE_BUILD_SHIPPING)
 #define AS_PRECOMPILED_STATS 1
 #define WITH_AS_DEBUGSERVER (!UE_BUILD_TEST && !UE_BUILD_SHIPPING)
+#define AS_DEBUG_GANGELSCRIPTSTACK (UE_BUILD_DEBUG)
 #define AS_USE_BIND_DB (!WITH_EDITOR)
 #define AS_ITERATOR_DEBUGGING (WITH_EDITOR)
 #define AS_REFERENCE_DEBUGGING (WITH_EDITOR)
@@ -348,8 +349,6 @@ public:
 		const char* Class = nullptr;
 		int32 LineNumber = -1;
 		UObject* This = nullptr;
-		struct FDebugValues* Variables = nullptr;
-		struct FDebugValuePrototype* Prototype = nullptr;
 		asIScriptFunction* ScriptFunction = nullptr;
 
 		~FAngelscriptDebugFrame();

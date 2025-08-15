@@ -279,12 +279,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptType : TSharedFromThis<FAngelscriptType>
 	// Get the alignment of the value that we can construct
 	virtual int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const { return 1; }
 
-	// Create debug values for this property
-	virtual FASDebugValue* CreateDebugValue(const FAngelscriptTypeUsage& Usage, FDebugValuePrototype& Values, int32 Offset) const { return nullptr; }
-
-	// Get the type id for the native type that can be used to reify this script type
-	virtual int32 GetReifyType(const FAngelscriptTypeUsage& Usage) const { return 0; }
-
 	// Get the debugger value for a variable of this type
 	virtual bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const { return false; }
 
@@ -566,12 +560,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptTypeUsage
 
 	// Wether this property represents a fully primitive value
 	FORCEINLINE bool IsPrimitive() const { return Type.IsValid() && Type->IsPrimitive(); }
-
-	// Create debug values for this property
-	FORCEINLINE FASDebugValue* CreateDebugValue(FDebugValuePrototype& Values, int32 Offset) const { if (Type.IsValid()) return Type->CreateDebugValue(*this, Values, Offset); else return nullptr; }
-
-	// Get the type id for the native type that can be used to reify this script type
-	FORCEINLINE int32 GetReifyType() const { return Type.IsValid() ? Type->GetReifyType(*this) : 0; }
 
 	// Get the debugger value for a variable of this type
 	FORCEINLINE bool GetDebuggerValue(void* Address, struct FDebuggerValue& Value) const { return Type.IsValid() && Type->GetDebuggerValue(*this, Address, Value); }

@@ -928,11 +928,6 @@ UClass* UASClass::GetFirstASOrNativeClass(UClass* Class)
 
 void UASClass::RuntimeDestroyObject(UObject* Object)
 {
-#if WITH_AS_DEBUGVALUES
-	if (Object->Debug != nullptr)
-		DebugValues.Free(Object->Debug);
-#endif
-
 	if (ScriptTypePtr == nullptr)
 		return;
 
@@ -1333,11 +1328,6 @@ void UASClass::StaticActorConstructor(const FObjectInitializer& Initializer)
 	if (!bIsScriptAllocation && ScriptType != nullptr)
 		new(Object) asCScriptObject(ScriptType);
 
-#if WITH_AS_DEBUGVALUES
-	// Init the object's debug value
-	Object->Debug = Class->DebugValues.Instantiate(Object);
-#endif
-
 	// Construct any default components we have marked in our hierarchy
 	CreateDefaultComponents(Initializer, Actor, Class);
 
@@ -1375,11 +1365,6 @@ void UASClass::StaticComponentConstructor(const FObjectInitializer& Initializer)
 	if (!bIsScriptAllocation && ScriptType != nullptr)
 		new(Object) asCScriptObject(ScriptType);
 
-#if WITH_AS_DEBUGVALUES
-	// Init the object's debug value
-	Object->Debug = Class->DebugValues.Instantiate(Object);
-#endif
-
 	// Call the script constructor function
 	if (!bIsScriptAllocation)
 		ExecuteConstructFunction(Object, Class);
@@ -1404,11 +1389,6 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 
 	// We need to run the C++ constructor first so everything is valid
 	Class->CodeSuperClass->ClassConstructor(Initializer);
-
-#if WITH_AS_DEBUGVALUES
-	// Init the object's debug value
-	Object->Debug = Class->DebugValues.Instantiate(Object);
-#endif
 
 	// Construct the C++ part of the angelscript scriptobject
 	const bool bIsScriptAllocation = CurrentObjectInitializers.Num() != 0 && CurrentObjectInitializers.Last().GetObj() == Object;
