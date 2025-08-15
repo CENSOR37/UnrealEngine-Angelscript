@@ -36,6 +36,7 @@ namespace UnrealBuildTool.Rules
 				"ContentBrowserData",
 				"ToolMenus",
 				"ToolWidgets",
+				"PlacementMode",
 			});
 		}
 	}

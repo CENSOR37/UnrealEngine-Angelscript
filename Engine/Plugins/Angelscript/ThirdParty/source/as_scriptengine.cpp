@@ -2650,14 +2650,22 @@ int asCScriptEngine::RegisterMethodToObjectType(asCObjectType *objectType, const
 	AddScriptFunction(func);
 
 	// Check if the method restricts that use of the template to value types or reference types
-	if( func->objectType->flags & asOBJ_TEMPLATE )
+	if( func->objectType->flags & asOBJ_TEMPLATE)
 	{
-		r = SetTemplateRestrictions(func->objectType, func, "RegisterObjectMethod", declaration);
-		if (r < 0)
-			return r;
+		if ( func->objectType->templateBaseType == nullptr )
+		{
+			r = SetTemplateRestrictions(func->objectType, func, "RegisterObjectMethod", declaration);
+			if (r < 0)
+				return r;
 
-		// Mark the function as generic template function
-		func->traits.SetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION, true);
+			// Mark the function as generic template function
+			func->traits.SetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION, true);
+		}
+		else
+		{
+			// This is a template _specialization_ function, bound to a specific template instance
+			registeredTemplateSpecializationFunctions.FindOrAdd(func->objectType).Add(func);
+		}
 	}
 
 	// TODO: beh.copy member will be removed, so this is not necessary
@@ -3407,6 +3415,25 @@ asCObjectType *asCScriptEngine::GetTemplateInstanceType(asCObjectType *templateT
 			prop->type.GetTypeInfo()->AddRefInternal();
 	}
 
+	// If the template type wants to inherit specializations from subtypes, assign the correct shadow type
+	if (ot->flags & asOBJ_TEMPLATE_INHERIT_SPECIALIZATIONS
+		&& ot->templateSubTypes.GetLength() != 0
+		&& ot->templateSubTypes[0].IsReferenceType())
+	{
+		asCObjectType* subObjType = (asCObjectType*)ot->templateSubTypes[0].GetTypeInfo();
+		if (subObjType->derivedFrom != nullptr || subObjType->shadowType != nullptr)
+		{
+			asCArray<asCDataType> inheritSubTypes = ot->templateSubTypes;
+			if (subObjType->derivedFrom != nullptr)
+				inheritSubTypes[0].SetTypeInfo((asCTypeInfo*)subObjType->derivedFrom);
+			else
+				inheritSubTypes[0].SetTypeInfo((asCTypeInfo*)subObjType->shadowType);
+
+			asCString inheritError;
+			ot->shadowType = GetTemplateInstanceType(templateType, inheritSubTypes, nullptr, &inheritError);
+		}
+	}
+
 	return ot;
 }
 
@@ -3729,9 +3756,12 @@ asCScriptFunction* asCScriptEngine::GenerateTemplateFunction(asCObjectType *ot, 
 	//                 this instance.
 
 	func2->parameterNames = func->parameterNames;
+	func2->hiddenArgumentIndex = func->hiddenArgumentIndex;
+	func2->determinesOutputTypeArgumentIndex = func->determinesOutputTypeArgumentIndex;
 	func2->inOutFlags = func->inOutFlags;
 	func2->traits = func->traits;
 	func2->traits.SetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION, false);
+	func2->traits.SetTrait(asTRAIT_INSTANTIATED_TEMPLATE_FUNCTION, true);
 	func2->SetReadOnly(func->IsReadOnly());
 	func2->SetProperty(func->IsProperty());
 	func2->objectType = ot;

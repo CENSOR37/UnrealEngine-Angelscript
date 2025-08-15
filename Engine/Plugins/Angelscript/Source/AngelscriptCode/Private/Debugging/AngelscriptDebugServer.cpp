@@ -1772,6 +1772,12 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 
 		TypeDesc->SetObjectField(TEXT("properties"), Properties);
 		TypeDesc->SetArrayField(TEXT("methods"), Methods);
+
+		if (ScriptType->GetFlags() & asOBJ_TEMPLATE_SUBTYPE_COVARIANT)
+			TypeDesc->SetBoolField(TEXT("template_covariant"), true);
+		if (ScriptType->GetFlags() & asOBJ_TEMPLATE_INHERIT_SPECIALIZATIONS)
+			TypeDesc->SetBoolField(TEXT("template_inherit_specializations"), true);
+
 		Root->SetObjectField(TypeName, TypeDesc);
 
 		const bool bShouldSend = UnsentCount > 10;
@@ -1916,6 +1922,39 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 		}
 	}
 	
+	// Send over all template specialization functions
+	for (auto& TemplateSpecializationElem : ScriptEngine->registeredTemplateSpecializationFunctions)
+	{
+		asCObjectType* ScriptType = TemplateSpecializationElem.Key;
+		auto TypeDesc = MakeShared<FJsonObject>();
+		auto Properties = MakeShared<FJsonObject>();
+		TArray<TSharedPtr<FJsonValue>> Methods;
+
+		for (asCScriptFunction* ScriptFunction : TemplateSpecializationElem.Value)
+		{
+			auto FuncDesc = MakeFuncDesc(ScriptFunction);
+			if (FuncDesc.IsValid())
+			{
+				Methods.Add(MakeShared<FJsonValueObject>(FuncDesc));
+				UnsentCount += 1;
+			}
+		}
+
+		asCDataType DataType = asCDataType::CreateType(ScriptType, false);
+		FString TypeName = ANSI_TO_TCHAR(DataType.Format(nullptr).AddressOf());
+		TypeDesc->SetObjectField(TEXT("properties"), Properties);
+		TypeDesc->SetArrayField(TEXT("methods"), Methods);
+		TypeDesc->SetBoolField(TEXT("templateSpecialization"), true);
+		Root->SetObjectField(TypeName, TypeDesc);
+
+		const bool bShouldSend = UnsentCount > 10;
+		if (bShouldSend)
+		{
+			SendTypes();
+			UnsentCount = 0;
+		}
+	}
+
 	SendTypes();
 
 	FEmptyMessage Message;

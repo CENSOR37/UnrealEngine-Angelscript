@@ -215,11 +215,33 @@ public:
 		auto Key = methodTable.GetKey(in_name);
 		methodTable.FindAll(Key, in_name, callback);
 
-		auto* baseType = shadowType;
-		while (baseType != nullptr)
+		if (shadowType != nullptr)
 		{
-			((asCObjectType*)baseType)->methodTable.FindAll(Key, in_name, callback);
-			baseType = ((asCObjectType*)baseType)->shadowType;
+			if (templateBaseType != nullptr)
+			{
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					((asCObjectType*)baseType)->methodTable.FindAll(Key, in_name, [&](asCScriptFunction* Function)
+					{
+						if (Function->traits.GetTrait(asTRAIT_INSTANTIATED_TEMPLATE_FUNCTION))
+							return;
+						if (Function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+							return;
+						callback(Function);
+					});
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
+			}
+			else
+			{
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					((asCObjectType*)baseType)->methodTable.FindAll(Key, in_name, callback);
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
+			}
 		}
 	}
 
@@ -230,12 +252,38 @@ public:
 		if (methodTable.FindAllUntil(Key, in_name, callback))
 			return true;
 
-		auto* baseType = shadowType;
-		while (baseType != nullptr)
+		if (shadowType != nullptr)
 		{
-			if (((asCObjectType*)baseType)->methodTable.FindAllUntil(Key, in_name, callback))
-				return true;
-			baseType = ((asCObjectType*)baseType)->shadowType;
+			if (templateBaseType != nullptr)
+			{
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					if (((asCObjectType*)baseType)->methodTable.FindAllUntil(Key, in_name, [&](asCScriptFunction* Function)
+					{
+						if (Function->traits.GetTrait(asTRAIT_INSTANTIATED_TEMPLATE_FUNCTION))
+							return false;
+						if (Function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+							return false;
+						return callback(Function);
+					}))
+					{
+						return true;
+					}
+
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
+			}
+			else
+			{
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					if (((asCObjectType*)baseType)->methodTable.FindAllUntil(Key, in_name, callback))
+						return true;
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
+			}
 		}
 		
 		return false;
@@ -248,13 +296,33 @@ public:
 
 		if (bIncludeShadow)
 		{
-			auto* baseType = shadowType;
-			while (baseType != nullptr)
+			if (templateBaseType != nullptr)
 			{
-				((asCObjectType*)baseType)->methodTable.IterateAll(callback);
-				baseType = ((asCObjectType*)baseType)->shadowType;
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					((asCObjectType*)baseType)->methodTable.IterateAll([&](asCScriptFunction* Function)
+					{
+						if (Function->traits.GetTrait(asTRAIT_INSTANTIATED_TEMPLATE_FUNCTION))
+							return;
+						if (Function->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+							return;
+						callback(Function);
+					});
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
+			}
+			else
+			{
+				auto* baseType = shadowType;
+				while (baseType != nullptr)
+				{
+					((asCObjectType*)baseType)->methodTable.IterateAll(callback);
+					baseType = ((asCObjectType*)baseType)->shadowType;
+				}
 			}
 		}
+
 		return false;
 	}
 

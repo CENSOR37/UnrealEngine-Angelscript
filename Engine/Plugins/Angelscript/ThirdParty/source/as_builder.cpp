@@ -1475,6 +1475,8 @@ int asCBuilder::ParseFunctionDeclaration(asCObjectType *objType, const char *dec
 			func->traits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, DEPRECATED_TOKEN))
 			func->traits.SetTrait(asTRAIT_DEPRECATED, true);
+		else if (source.TokenEquals(n->tokenPos, n->tokenLength, DEFAULTS_TOKEN))
+			func->traits.SetTrait(asTRAIT_DEFAULTS_ONLY, true);
 		else if (source.TokenEquals(n->tokenPos, n->tokenLength, UNSAFE_DURING_CONSTRUCTION_TOKEN))
 			func->traits.SetTrait(asTRAIT_UNSAFE_DURING_CONSTRUCTION, true);
 		else
@@ -4696,6 +4698,8 @@ void asCBuilder::GetParsedFunctionDetails(asCScriptNode *node, asCScriptCode *fi
 				funcTraits.SetTrait(asTRAIT_GENERATED_FUNCTION, true);
 			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, DEPRECATED_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_DEPRECATED, true);
+			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, DEFAULTS_TOKEN) )
+				funcTraits.SetTrait(asTRAIT_DEFAULTS_ONLY, true);
 			else if( decorator->tokenType == ttIdentifier && file->TokenEquals(decorator->tokenPos, decorator->tokenLength, UNSAFE_DURING_CONSTRUCTION_TOKEN) )
 				funcTraits.SetTrait(asTRAIT_UNSAFE_DURING_CONSTRUCTION, true);
 

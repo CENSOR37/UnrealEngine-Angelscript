@@ -519,6 +519,14 @@ asITypeInfo* FAngelscriptBinds::GetTypeInfo()
 	return ScriptType;
 }
 
+bool FAngelscriptBinds::FNamespace::HasFunction(FBindString FunctionName) const
+{
+	auto& Manager = FAngelscriptManager::Get();
+	return Manager.Engine->registeredGlobalFuncTable.FindFirst(
+		FunctionName.ToCString(), Manager.Engine->defaultNamespace
+	) != nullptr;
+}
+
 int FAngelscriptBinds::GetTypeId()
 {
 	auto* BindType = ScriptType;

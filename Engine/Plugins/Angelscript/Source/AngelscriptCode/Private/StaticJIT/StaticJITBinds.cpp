@@ -26,7 +26,7 @@ FScriptFunctionNativeForm* FScriptFunctionNativeForm::GetNativeForm(class asIScr
 {
 	auto* ScriptFunction = (asCScriptFunction*)InScriptFunction;
 	auto* ObjectType = ScriptFunction->objectType;
-	if (ObjectType != nullptr && ObjectType->templateBaseType != nullptr)
+	if (ObjectType != nullptr && ObjectType->templateBaseType != nullptr && ScriptFunction->traits.GetTrait(asTRAIT_INSTANTIATED_TEMPLATE_FUNCTION))
 	{
 		// Look up the template base type's function for the native call, since that's the
 		// one we will have registered the native form for.

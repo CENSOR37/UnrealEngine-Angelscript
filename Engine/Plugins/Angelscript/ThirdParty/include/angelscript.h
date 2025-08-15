@@ -177,7 +177,7 @@ enum asEObjTypeFlags
 {
 	asOBJ_REF                        = (1<<0),
 	asOBJ_VALUE                      = (1<<1),
-	asOBJ_GC                         = (1<<2),
+	asOBJ_GC                         = 0, // Unused by UE-AS
 	asOBJ_POD                        = (1<<3),
 	asOBJ_NOHANDLE                   = (1<<4),
 	asOBJ_SCOPED                     = (1<<5),
@@ -208,6 +208,7 @@ enum asEObjTypeFlags
 	asOBJ_APP_ARRAY                  = (1<<15),
 	asOBJ_TEMPLATE_SUBTYPE_COVARIANT  = (1<<16),
 	asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE = (1<<17),
+	asOBJ_TEMPLATE_INHERIT_SPECIALIZATIONS = (1<<2),
 	asOBJ_NOCOUNT                    = (1<<18),
 	asOBJ_DISALLOW_INSTANTIATION     = (1<<19),
 	asOBJ_IMPLICIT_HANDLE            = (1<<20),

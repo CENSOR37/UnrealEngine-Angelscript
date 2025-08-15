@@ -360,6 +360,7 @@ public:
 	// types and those automacially instantiated from scripts
 	TArray<asCObjectType *>      unvalidatedTemplateInstances;
 	TMap<uint64, TArray<asCObjectType*, TInlineAllocator<2>>> templateInstanceBuckets;
+	TMap<asCObjectType*, TArray<asCScriptFunction*>> registeredTemplateSpecializationFunctions;
 
 	// Store information about list patterns
 	asCArray<asCObjectType *>      listPatternTypes; // increases ref count

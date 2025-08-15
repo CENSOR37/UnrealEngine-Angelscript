@@ -1007,6 +1007,7 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 			|| in_outFunc->name == "OnActorModifiedInEditor_Implementation"
 			|| in_outFunc->name == "OnComponentModifiedInEditor_Implementation"
 			|| (WITH_EDITOR && !FAngelscriptManager::bSimulateCooked && in_outFunc->name.StartsWith("Editor_"))
+			|| in_outFunc->traits.GetTrait(asTRAIT_DEFAULTS_ONLY)
 	;
 
 
@@ -2287,8 +2288,11 @@ void asCCompiler::PrepareFunctionCall(int funcId, asCByteCode *bc, asCArray<asCE
 	// If the function is a bind from C++, we allow implicit narrowing of primitives without warning
 	bool allowNarrowing = false;
 	if (descr->funcType == asFUNC_SYSTEM && (descr->objectType == nullptr
-			|| (descr->objectType->templateBaseType == nullptr && (descr->objectType->flags & asOBJ_BASICMATHTYPE) == 0)))
+			|| ((descr->objectType->templateBaseType == nullptr || (descr->objectType->flags & asOBJ_TEMPLATE_SUBTYPE_COVARIANT) != 0)
+				&& (descr->objectType->flags & asOBJ_BASICMATHTYPE) == 0)))
+	{
 		allowNarrowing = true;
+	}
 
 	// Add code for arguments
 	asCExprContext e(builder);
@@ -3097,7 +3101,7 @@ asUINT asCCompiler::MatchFunctions(asCArray<int> &funcs, asCArray<asCExprContext
 	{
 		// Some setter functions are only valid durint the InitDefault phase
 		asCScriptFunction *func = builder->GetFunctionDescription(funcs[0]);
-		if (!allowEditPropertyAccess && func->IsSetterAndOnlyValidDuringInitDefaults())
+		if (!allowEditPropertyAccess && (func->IsSetterAndOnlyValidDuringInitDefaults() || func->traits.GetTrait(asTRAIT_DEFAULTS_ONLY)))
 		{
 			if (!silent)
 			{

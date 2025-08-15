@@ -438,6 +438,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 
 		FNamespace(FBindString Name);
 		~FNamespace();
+
+		bool HasFunction(FBindString FunctionName) const;
 	};
 
 	static int BindGlobalFunction(FBindString Signature, asSFuncPtr Function, ASAutoCaller::FunctionCaller Caller, void* UserData = nullptr);
