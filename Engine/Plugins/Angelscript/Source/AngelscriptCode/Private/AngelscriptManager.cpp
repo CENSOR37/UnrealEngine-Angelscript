@@ -4207,6 +4207,16 @@ UStruct* FAngelscriptManager::GetUnrealStructFromAngelscriptTypeId(int TypeId)
 	return (UStruct*)UserData;
 }
 
+UEnum* FAngelscriptManager::GetUnrealEnumFromAngelscriptTypeId(int TypeId)
+{
+	auto* TypeInfo = (asCTypeInfo*)Engine->GetTypeInfoById(TypeId);
+	if (TypeInfo == nullptr)
+		return nullptr;
+	if ((TypeInfo->flags & asOBJ_ENUM) == 0)
+		return nullptr;
+	return (UEnum*)TypeInfo->plainUserData;
+}
+
 #if AS_PRINT_STATS
 FAngelscriptScopeTimer::FAngelscriptScopeTimer(const TCHAR* InName)
 	: StartTime(FPlatformTime::Seconds())

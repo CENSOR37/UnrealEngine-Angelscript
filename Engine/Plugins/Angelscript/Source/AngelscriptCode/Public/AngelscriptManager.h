@@ -251,6 +251,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	void ScriptCompileError(UClass* InsideClass, const FString& FunctionName, const FString& Message, bool bIsError = true);
 
 	UStruct* GetUnrealStructFromAngelscriptTypeId(int TypeId);
+	UEnum* GetUnrealEnumFromAngelscriptTypeId(int TypeId);
 
 	// Can be filled by the game module to provide additional compile checks in editor
 	// depending on what code class is being compiled.
