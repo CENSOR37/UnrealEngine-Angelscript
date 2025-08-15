@@ -235,6 +235,9 @@ void FAngelscriptManager::PreInitialize_GameThread()
 
 	// Set up thread local data for game thread
 	GameThreadTLD = asCThreadManager::GetLocalData();
+
+	// Allow UASClass to respond to when an actor is spawning, after the components have been created, but before BeginPlay has been called.
+	AActor::OnPostInitializeComponents.AddStatic(&UASClass::OnPostInitializeComponents);
 }
 
 TArray<FString> FAngelscriptManager::MakeAllScriptRoots(bool bOnlyProjectRoot)

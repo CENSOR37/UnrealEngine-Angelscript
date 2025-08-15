@@ -77,6 +77,7 @@ static const FName NAME_Meta_EditorOnly(TEXT("EditorOnly"));
 static const FName NAME_Class_DefaultConfig(TEXT("DefaultConfig"));
 static const FName NAME_Actor_DefaultComponent(TEXT("DefaultComponent"));
 static const FName NAME_Actor_OverrideComponent(TEXT("OverrideComponent"));
+static const FName NAME_Actor_BindComponent(TEXT("BindComponent"));
 static const FName NAME_Actor_RootComponent(TEXT("RootComponent"));
 static const FName NAME_Actor_Attach(TEXT("Attach"));
 static const FName NAME_Actor_AttachSocket(TEXT("AttachSocket"));
@@ -310,7 +311,6 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	for (auto PropertyDesc : ClassData.NewClass->Properties)
 	{
 		// Check if this property should be added as a FProperty
-		bool bFound = false;
 
 		int32* ScriptIndexPtr = PropertyIndexMap.Find(PropertyDesc->PropertyName);
 		if (ScriptIndexPtr != nullptr)
@@ -362,6 +362,19 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				{
 					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
 						TEXT("DefaultComponent with name %s and type %s in class %s does not derive from UActorComponent."),
+						*PropertyDesc->PropertyName, *PropertyType.GetAngelscriptDeclaration(), *ClassData.NewClass->ClassName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+			}
+
+			if(PropertyDesc->Meta.Contains(NAME_Actor_BindComponent))
+			{
+				// Default component properties can only be subclasses of UActorComponent
+				UClass* PropertyCodeSuper = ResolveCodeSuperForProperty(PropertyType);
+				if (PropertyCodeSuper == nullptr || !PropertyCodeSuper->IsChildOf(UActorComponent::StaticClass()))
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, PropertyDesc->LineNumber, FString::Printf(
+						TEXT("BindComponent with name %s and type %s in class %s does not derive from UActorComponent."),
 						*PropertyDesc->PropertyName, *PropertyType.GetAngelscriptDeclaration(), *ClassData.NewClass->ClassName));
 					ClassData.ReloadReq = EReloadRequirement::Error;
 				}
@@ -2733,7 +2746,7 @@ int32 FAngelscriptClassGenerator::AddClassProperties(TSharedPtr<FAngelscriptClas
 			FAngelscriptType::FPropertyParams Params;
 			Params.Struct = InStruct;
 			Params.Outer = InStruct;
-			Params.PropertyName = FName(ScriptProp->name.AddressOf());
+			Params.PropertyName = FName(PropDesc->GetUnrealPropertyName());
 
 			FProperty* NewProperty = PropertyType.CreateProperty(Params);
 
@@ -3923,17 +3936,17 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	for (auto PropDesc : ClassDesc->Properties)
 	{
 		// Find FProperty for this
-		FName PropName = *PropDesc->PropertyName;
+		FString PropertyName = *PropDesc->GetUnrealPropertyName();
 
 		// Look up the old property so we know if we have a FProperty associated
-		auto OldProperty = ClassData.OldClass->GetProperty(PropDesc->PropertyName);
+		auto OldProperty = ClassData.OldClass->GetProperty(PropertyName);
 		PropDesc->bHasUnrealProperty = OldProperty.IsValid() && OldProperty->bHasUnrealProperty;
 
 		// Could be a new property that's not in the class. No big deal.
 		if (!PropDesc->bHasUnrealProperty)
 			continue;
 
-		FProperty* Property = Class->FindPropertyByName(PropName);
+		FProperty* Property = Class->FindPropertyByName(FName(PropertyName));
 
 		// Only re-link properties directly in this class
 		if (Property->GetOwnerClass() != Class)
@@ -5035,6 +5048,27 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 #endif
 
 			ASClass->OverrideComponents.Add(Comp);
+			ASClass->ClassFlags |= CLASS_HasInstancedReference;
+		}
+		else if (Property->Meta.Contains(NAME_Actor_BindComponent))
+		{
+			UASClass::FBindComponent Comp;
+			Comp.ComponentClass = Property->PropertyType.GetClass();
+			Comp.ComponentName = *Property->PropertyName;
+			Comp.VariableName = *Property->GetUnrealPropertyName();
+			Comp.VariableOffset = Property->ScriptPropertyOffset;
+
+			if (Comp.ComponentClass == nullptr || !Comp.ComponentClass->IsChildOf(UActorComponent::StaticClass()))
+			{
+				FAngelscriptManager::Get().ScriptCompileError(
+					ModuleData.NewModule, Property->LineNumber,
+					FString::Printf(TEXT("Property %s::%s was marked as BindComponent, but is not a type of component."),
+					*ClassDesc->ClassName, *Property->PropertyName));
+				ModuleData.NewModule->bModuleSwapInError = true;
+				continue;
+			}
+
+			ASClass->BindComponents.Add(Comp);
 			ASClass->ClassFlags |= CLASS_HasInstancedReference;
 		}
 	}

@@ -617,6 +617,9 @@ struct FAngelscriptPropertyDesc
 	/* Name of the property. */
 	FString PropertyName;
 
+	/* Optional override for the name of the FProperty in Unreal */
+	TOptional<FString> UnrealPropertyNameOverride;
+
 	/* Literal type in script of the property. */
 	FString LiteralType;
 
@@ -698,6 +701,14 @@ struct FAngelscriptPropertyDesc
 
 	/* Line number in the file of the property. */
 	int32 LineNumber = 1;
+
+	const FString& GetUnrealPropertyName() const
+	{
+		if(UnrealPropertyNameOverride.IsSet())
+			return UnrealPropertyNameOverride.GetValue();
+
+		return PropertyName;
+	}
 
 	bool IsDefinitionEquivalent(const FAngelscriptPropertyDesc& Other) const
 	{

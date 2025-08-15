@@ -44,6 +44,15 @@ public:
 	};
 	TArray<FOverrideComponent> OverrideComponents;
 
+	struct FBindComponent
+	{
+		UClass* ComponentClass;
+		FName ComponentName;
+		FName VariableName;
+		SIZE_T VariableOffset;
+	};
+	TArray<FBindComponent> BindComponents;
+	
 	TArray<FName> PushModelReplicatedProperties;
 
 	struct ANGELSCRIPTCODE_API FScopeSetDefaultConstructorOuter
@@ -95,6 +104,8 @@ public:
 
 	static void StaticDestructor(const FObjectInitializer& Initializer);
 
+	static void OnPostInitializeComponents(AActor* Actor);
+	
 	static UObject* OverrideConstructingObject;
 };
 

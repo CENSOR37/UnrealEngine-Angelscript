@@ -2040,6 +2040,7 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 static FName PP_NAME_AutoCollapseCategories("AutoCollapseCategories");
 static FName PP_NAME_DefaultComponent("DefaultComponent");
 static FName PP_NAME_OverrideComponent("OverrideComponent");
+static FName PP_NAME_BindComponent("BindComponent");
 static FName PP_NAME_ShowOnActor("ShowOnActor");
 static FName PP_NAME_RootComponent("RootComponent");
 static FName PP_NAME_Attach("Attach");
@@ -2373,6 +2374,21 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 
 			PropDesc->Meta.Add(Spec.Name, TEXT("True"));
 		}
+		else if (Spec.Name == PP_NAME_BindComponent)
+		{
+			PropDesc->bEditableOnDefaults = false;
+			PropDesc->bEditableOnInstance = false;
+			PropDesc->bBlueprintWritable = false;
+			PropDesc->bBlueprintReadable = false;
+			PropDesc->bTransient = true;
+			PropDesc->bInstancedReference = true;
+
+			bIsBindComponent = true;
+			PropDesc->Meta.Add(Spec.Name, Spec.Value);
+			
+			// Append a suffix to the Unreal FProperty, to prevent name collision with the property we want to bind to
+			PropDesc->UnrealPropertyNameOverride = PropDesc->PropertyName + TEXT("__BindComponent");
+		}
 		else if (Spec.Name == PP_NAME_ShowOnActor)
 		{
 			bHadShowOnActor = true;
@@ -2481,6 +2497,27 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		if (bIsOverrideComponent)
 		{
 			MacroError(File, Macro, TEXT("OverrideComponent and DefaultComponent should not be used simultaneously"));
+			bHasError = true;
+		}
+
+		if (bIsBindComponent)
+		{
+			MacroError(File, Macro, TEXT("DefaultComponent and BindComponent should not be used simultaneously"));
+			bHasError = true;
+		}
+	}
+
+	if (bIsBindComponent)
+	{
+		if (bIsOverrideComponent)
+		{
+			MacroError(File, Macro, TEXT("OverrideComponent and BindComponent should not be used simultaneously"));
+			bHasError = true;
+		}
+
+		if (PropDesc->bBlueprintReadable || PropDesc->bBlueprintWritable || PropDesc->bEditableOnDefaults || PropDesc->bEditableOnInstance)
+		{
+			MacroError(File, Macro, TEXT("BindComponent should not be exposed to blueprint at all. Remove any BlueprintRead/Write and Editable specifiers."));
 			bHasError = true;
 		}
 	}

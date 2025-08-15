@@ -1405,6 +1405,43 @@ void UASClass::StaticObjectConstructor(const FObjectInitializer& Initializer)
 		ExecuteDefaultsFunctions(Object, Class);
 }
 
+static FORCEINLINE_DEBUGGABLE void LinkBindComponents(AActor* Actor, UASClass* Class)
+{
+	// Parent class should get a chance to bind components too
+	if (UASClass* ParentClass = Cast<UASClass>(Class->GetSuperClass()))
+	{
+		LinkBindComponents(Actor, ParentClass);
+	}
+	
+	for (const auto& BindComponent : Class->BindComponents)
+	{
+		UClass* ComponentClass = BindComponent.ComponentClass;
+#if AS_CAN_HOTRELOAD
+		ComponentClass = ComponentClass->GetMostUpToDateClass();
+#endif
+
+		// Find the component we want to bind
+		if (UActorComponent* ActorComponent = Actor->GetComponent(ComponentClass, BindComponent.ComponentName))
+		{
+			// Set the new component on the variable in the script class
+			UActorComponent** VariablePtr = (UActorComponent**)((SIZE_T)Actor + BindComponent.VariableOffset);
+			*VariablePtr = ActorComponent;
+		}
+	}
+}
+
+void UASClass::OnPostInitializeComponents(AActor* Actor)
+{
+	if (Actor->GetClass()->ScriptTypePtr != nullptr)
+	{
+		if (UASClass* Class = GetFirstASClass(Actor))
+		{
+			// Link BindComponent properties to the component property
+			LinkBindComponents(Actor, Class);
+		}
+	}
+}
+
 FString UASClass::GetSourceFilePath() const
 {
 	if (ScriptTypePtr == nullptr)
