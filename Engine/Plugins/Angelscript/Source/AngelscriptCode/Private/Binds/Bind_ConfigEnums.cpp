@@ -29,6 +29,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConfigEnums((int32)FAngelscrip
 		ECollisionChannel_[BPName] = (int32)Profile.Channel;
 	}
 
+	ECollisionChannel_["Visibility"] = (int32)ECC_Visibility;
+	ECollisionChannel_["Camera"] = (int32)ECC_Camera;
+	ECollisionChannel_["WorldStatic"] = (int32)ECC_WorldStatic;
+	ECollisionChannel_["WorldDynamic"] = (int32)ECC_WorldDynamic;
+	ECollisionChannel_["Pawn"] = (int32)ECC_Pawn;
+	ECollisionChannel_["PhysicsBody"] = (int32)ECC_PhysicsBody;
+	ECollisionChannel_["Vehicle"] = (int32)ECC_Vehicle;
+	ECollisionChannel_["Destructible"] = (int32)ECC_Destructible;
+
 	ETraceTypeQuery_["Visibility"] = (int32)Collision->ConvertToTraceType(ECC_Visibility);
 	ETraceTypeQuery_["Camera"] = (int32)Collision->ConvertToTraceType(ECC_Camera);
 
