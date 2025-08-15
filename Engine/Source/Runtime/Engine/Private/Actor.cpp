@@ -99,6 +99,10 @@ DECLARE_CYCLE_STAT(TEXT("PostActorConstruction"), STAT_PostActorConstruction, ST
 
 #define LOCTEXT_NAMESPACE "Actor"
 
+// AS FIX (FB): Added BindComponent property to Angelscript
+TMulticastDelegate<void(AActor*)> AActor::OnPostInitializeComponents;
+// END AS FIX
+
 FMakeNoiseDelegate AActor::MakeNoiseDelegate = FMakeNoiseDelegate::CreateStatic(&AActor::MakeNoiseImpl);
 
 #if UE_WITH_IRIS
@@ -6731,6 +6735,10 @@ void AActor::PostInitializeComponents()
 		bActorInitialized = true;
 		
 		UpdateAllReplicatedComponents();
+
+// AS FIX (FB): Added BindComponent property to Angelscript
+		AActor::OnPostInitializeComponents.Broadcast(this);
+// END AS FIX
 	}
 }
 

@@ -1421,11 +1421,14 @@ static FORCEINLINE_DEBUGGABLE void LinkBindComponents(AActor* Actor, UASClass* C
 #endif
 
 		// Find the component we want to bind
-		if (UActorComponent* ActorComponent = Actor->GetComponent(ComponentClass, BindComponent.ComponentName))
+		if (UObject* SubObject = Actor->GetDefaultSubobjectByName(BindComponent.ComponentName))
 		{
-			// Set the new component on the variable in the script class
-			UActorComponent** VariablePtr = (UActorComponent**)((SIZE_T)Actor + BindComponent.VariableOffset);
-			*VariablePtr = ActorComponent;
+			if (SubObject->IsA(ComponentClass))
+			{
+				// Set the new component on the variable in the script class
+				UObject** VariablePtr = (UObject**)((SIZE_T)Actor + BindComponent.VariableOffset);
+				*VariablePtr = SubObject;
+			}
 		}
 	}
 }

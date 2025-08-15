@@ -4340,6 +4340,13 @@ public:
 	 */
 	virtual bool IsComponentRelevantForNavigation(UActorComponent* Component) const { return true; }
 
+// AS FIX (FB): Added BindComponent property to Angelscript
+public:
+	static ENGINE_API TMulticastDelegate<void(AActor*)> OnPostInitializeComponents;
+
+private:
+// END AS FIX
+
 private:
 	static ENGINE_API FMakeNoiseDelegate MakeNoiseDelegate;
 
