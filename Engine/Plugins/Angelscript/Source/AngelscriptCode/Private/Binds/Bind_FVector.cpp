@@ -258,6 +258,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOr
 	FVector_.Method("FVector VectorPlaneProject(const FVector& PlaneNormal) const", FUNC_TRIVIAL(FVector::VectorPlaneProject));
 
 	FVector_.Method("FVector RotateAngleAxis(float64 AngleDeg, const FVector& Axis) const", METHOD_TRIVIAL(FVector, RotateAngleAxis));
+	FVector_.Method("FVector RotateAngleAxisRad(float64 AngleRad, const FVector& Axis) const", METHOD_TRIVIAL(FVector, RotateAngleAxisRad));
 
 	FVector_.Method("FVector GetSafeNormal(float64 Tolerance = SMALL_NUMBER, const FVector& ResultIfZero = FVector::ZeroVector) const", METHOD_TRIVIAL(FVector, GetSafeNormal));
 	FVector_.Method("FVector GetSafeNormal2D(float64 Tolerance = SMALL_NUMBER, const FVector& ResultIfZero = FVector::ZeroVector) const", METHOD_TRIVIAL(FVector, GetSafeNormal2D));
