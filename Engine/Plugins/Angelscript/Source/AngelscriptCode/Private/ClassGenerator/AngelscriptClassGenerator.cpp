@@ -5223,10 +5223,18 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 					if (PropDesc.IsValid())
 						LineNumber = PropDesc->LineNumber;
 
+					FString SuggestionText;
+					if (FObjectProperty* Prop = CastField<FObjectProperty>(ASClass->FindPropertyByName(DefComp.Attach)))
+					{
+						UObject* CDOObject = Prop->GetObjectPropertyValue_InContainer(ActorDefaultObject);
+						if (CDOObject != nullptr && CDOObject->IsA<USceneComponent>())
+							SuggestionText = FString::Printf(TEXT("\n\nDid you mean the component named: %s"), *CDOObject->GetName());
+					}
+
 					FAngelscriptManager::Get().ScriptCompileError(
 						ModuleData.NewModule, LineNumber,
-						FString::Printf(TEXT("Attach parent %s does not exist for DefaultComponent %s."),
-							*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString()), true);
+						FString::Printf(TEXT("Attach parent %s does not exist for DefaultComponent %s.%s"),
+							*DefComp.Attach.ToString(), *DefComp.ComponentName.ToString(), *SuggestionText), true);
 					ModuleData.NewModule->bModuleSwapInError = true;
 				}
 			}
