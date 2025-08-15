@@ -119,9 +119,16 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 					if (auto* Event = Cast<UK2Node_Event>(Node))
 					{
-						if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
+						if (auto* Function = Event->GetTiedSignatureFunction())
 						{
-							if (NewDelegates.Contains(Function) || ReloadDelegates.Contains(Function))
+							if (auto* DelegateFunction = Cast<UDelegateFunction>(Function))
+							{
+								if (NewDelegates.Contains(DelegateFunction) || ReloadDelegates.Contains(DelegateFunction))
+								{
+									bHasDependency = true;
+								}
+							}
+							else if (ReloadClasses.Contains(Function->GetOwnerClass()))
 							{
 								bHasDependency = true;
 							}
@@ -272,9 +279,16 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 					if (auto* Event = Cast<UK2Node_Event>(Node))
 					{
-						if (auto* Function = Cast<UDelegateFunction>(Event->GetTiedSignatureFunction()))
+						if (auto* Function = Event->GetTiedSignatureFunction())
 						{
-							if (NewDelegates.Contains(Function) || ReloadDelegates.Contains(Function))
+							if (auto* DelegateFunction = Cast<UDelegateFunction>(Function))
+							{
+								if (NewDelegates.Contains(DelegateFunction) || ReloadDelegates.Contains(DelegateFunction))
+								{
+									bShouldRefresh = true;
+								}
+							}
+							else if (NewlyCreatedClasses.Contains(Function->GetOwnerClass()))
 							{
 								bShouldRefresh = true;
 							}
