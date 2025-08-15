@@ -156,6 +156,14 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bScriptFloatIsFloat64 = true;
 
+	/**
+	 * The port we use for communication between Unreal Engine and the Visual Studio Code plugin for auto-completion and attaching the debugger.
+	 * Default is 27099. 
+	 * Can be overridden by launch argument -asdebugport
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	int ConnectionPort = 27099;
+	
 	/* Deprecate usage of the 'double' type in script, in favor of 'float64' or just 'float' when bScriptFloatIsFloat64. */
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Warnings and Errors", Meta = (ConfigRestartRequired = true))
 	bool bDeprecateDoubleType = false;
