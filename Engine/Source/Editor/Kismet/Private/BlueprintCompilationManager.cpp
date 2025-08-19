@@ -1737,6 +1737,62 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 			}
 		}
 
+// AS FIX (FB): Added BindComponent property to Angelscript
+		if (GIsEditor && !IsRunningCommandlet())
+		{
+			for (FCompilerData& CompilerData : CurrentlyCompilingBPs)
+			{
+				UBlueprint* BP = CompilerData.BP;
+				if (BP == nullptr)
+					continue;
+				if (BP->GeneratedClass == nullptr)
+					continue;
+
+				const UBlueprintGeneratedClass* GenClass = Cast<UBlueprintGeneratedClass>(BP->GeneratedClass);
+				
+				// Check that all BindComponent properties are present
+				for (const TFObjectPropertyBase<UActorComponent*>* BindComponentProperty : TFieldRange<TFObjectPropertyBase<UActorComponent*>>(GenClass))
+				{
+					if (!BindComponentProperty->HasMetaData("BindComponent"))
+						continue;
+
+					if (!BindComponentProperty->PropertyClass->IsChildOf(UActorComponent::StaticClass()))
+						continue;
+
+					FString BoundComponentName = BindComponentProperty->GetName();
+					BoundComponentName.RemoveFromEnd(TEXT("__BindComponent"));
+					
+					const FObjectProperty* ComponentProperty = CastField<FObjectProperty>(GenClass->FindPropertyByName(FName(BoundComponentName)));
+
+					if(ComponentProperty == nullptr)
+					{
+						CompilerData.ActiveResultsLog->Warning(
+							*FString::Printf(TEXT("A component binding for Angelscript property %s was not found."),
+							*BoundComponentName)
+						);
+						
+						continue;
+					}
+					
+					if(!ComponentProperty->PropertyClass->IsChildOf(BindComponentProperty->PropertyClass))
+					{
+						CompilerData.ActiveResultsLog->Warning(
+							*FString::Printf(TEXT("A component binding for Angelscript property %s was found, but is the incorrect type. Found %s, but expected a child class of %s."),
+							*BoundComponentName,
+							*ComponentProperty->PropertyClass->GetName(),
+							*BindComponentProperty->PropertyClass->GetName()
+							)
+						);
+						
+						continue;
+					}
+						
+					// The bound component was found!
+				}
+			}
+		}
+// END AS FIX
+
 		// STAGE XVI: CLEAR TEMPORARY FLAGS
 		for (FCompilerData& CompilerData : CurrentlyCompilingBPs)
 		{
