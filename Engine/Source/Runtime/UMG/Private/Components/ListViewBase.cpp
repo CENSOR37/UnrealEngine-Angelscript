@@ -143,11 +143,9 @@ TSharedRef<SWidget> UListViewBase::RebuildWidget()
 	else if (!EntryWidgetClass->bCooked)
 	{
 		UBlueprint* EntryWidgetBP = Cast<UBlueprint>(EntryWidgetClass->ClassGeneratedBy);
-		if (!EntryWidgetBP)
-		{
-			ErrorText = FText::Format(LOCTEXT("Error_NonBPEntryWidget", "EntryWidgetClass [{0}] is not a Blueprint class"), FText::FromString(EntryWidgetClass->GetName()));
-		}
-		else if (EntryWidgetBP->Status == BS_Error)
+		// AS FIX(LV): Allow script classes here
+		if (EntryWidgetBP != nullptr && EntryWidgetBP->Status == BS_Error)
+		// END HAZE FIX
 		{
 			ErrorText = FText::Format(LOCTEXT("Error_CompilationError", "EntryWidget BP [{0}] has not compiled successfully"), FText::FromString(EntryWidgetBP->GetName()));
 		}
