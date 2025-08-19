@@ -18,9 +18,15 @@ class UEnhancedInputLocalPlayerSubsystemScriptMixinLibrary : public UObject
 public:
 
 	UFUNCTION(ScriptCallable)
-	static UEnhancedPlayerInput* GetPlayerInput(UEnhancedInputLocalPlayerSubsystem* Subsystem)
+	static UEnhancedPlayerInput* GetPlayerInput(const UEnhancedInputLocalPlayerSubsystem* Subsystem)
 	{
 		return Subsystem->GetPlayerInput();
+	}
+
+	UFUNCTION(ScriptCallable)
+	static UEnhancedInputUserSettings* GetUserSettings(const UEnhancedInputLocalPlayerSubsystem* Subsystem)
+	{
+		return Subsystem->GetUserSettings();
 	}
 
 	/**
