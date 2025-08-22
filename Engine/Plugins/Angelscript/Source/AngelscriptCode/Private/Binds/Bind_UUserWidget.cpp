@@ -7,6 +7,9 @@
 #include "Runtime/UMG/Public/Blueprint/WidgetTree.h"
 #include "Runtime/UMG/Public/Blueprint/UserWidget.h"
 
+#include "Materials/MaterialInterface.h"
+#include "Engine/Texture2D.h"
+
 #include "Slate/SlateBrushAsset.h"
 #include "Brushes/SlateImageBrush.h"
 #include "Brushes/SlateColorBrush.h"
