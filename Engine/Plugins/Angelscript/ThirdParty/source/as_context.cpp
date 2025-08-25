@@ -4981,7 +4981,6 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 {
 	asSSystemFunctionInterface *sysFunc = descr->sysFuncIntf;
 	void (*func)(asIScriptGeneric*) = (void (*)(asIScriptGeneric*))sysFunc->func;
-	int popSize = sysFunc->paramSize;
 	asDWORD *args = m_regs.stackPointer;
 
 	// Verify the object pointer if it is a class method
@@ -4989,9 +4988,6 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 	asASSERT( sysFunc->callConv == ICC_GENERIC_FUNC || sysFunc->callConv == ICC_GENERIC_METHOD );
 	if( sysFunc->callConv == ICC_GENERIC_METHOD )
 	{
-		// The object pointer should be popped from the context stack
-		popSize += AS_PTR_SIZE;
-
 		// Check for null pointer
 		currentObject = (void*)*(asPWORD*)(args);
 		if( currentObject == 0 )
@@ -5001,12 +4997,6 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 		}
 
 		asASSERT( sysFunc->baseOffset == 0 );
-	}
-
-	if( descr->DoesReturnOnStack() )
-	{
-		// Skip the address where the return value will be stored
-		popSize += AS_PTR_SIZE;
 	}
 
 	asCGeneric gen(m_engine, descr, currentObject, args);
@@ -5039,7 +5029,7 @@ int asCContext::CallGeneric(asCScriptFunction *descr)
 	m_regs.objectType = descr->returnType.GetTypeInfo();
 
 	// Return how much should be popped from the stack
-	return popSize;
+	return descr->totalSpaceBeforeFunction;
 }
 
 int asCContext::CallFunctionCaller(asCScriptFunction* descr)

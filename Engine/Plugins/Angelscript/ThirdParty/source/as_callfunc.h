@@ -109,7 +109,6 @@ struct asSSystemFunctionInterface
 	int                  baseOffset;
 	internalCallConv     callConv;
 	int                  scriptReturnSize;
-	int                  paramSize;
 	asEFirstParamMetaData passFirstParamMetaData;
 	asFunctionCaller	 caller;
 
@@ -120,7 +119,7 @@ struct asSSystemFunctionInterface
 		short off;         // argument offset on the stack
 	};
 
-	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), paramSize(0), passFirstParamMetaData(asEFirstParamMetaData::None) {}
+	asSSystemFunctionInterface() : func(0), method(0), baseOffset(0), callConv(ICC_GENERIC_FUNC), scriptReturnSize(0), passFirstParamMetaData(asEFirstParamMetaData::None) {}
 
 	asSSystemFunctionInterface(const asSSystemFunctionInterface &in)
 	{
@@ -134,7 +133,6 @@ struct asSSystemFunctionInterface
 		baseOffset          = in.baseOffset;
 		callConv            = in.callConv;
 		scriptReturnSize    = in.scriptReturnSize;
-		paramSize           = in.paramSize;
 		passFirstParamMetaData = in.passFirstParamMetaData;
 		caller = in.caller;
 		return *this;
