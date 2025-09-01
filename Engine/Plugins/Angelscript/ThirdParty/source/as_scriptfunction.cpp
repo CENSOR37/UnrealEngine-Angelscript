@@ -1029,7 +1029,7 @@ void asCScriptFunction::AddVariable(asCString &in_name, asCDataType &in_type, in
 	var->name                 = in_name;
 	var->type                 = in_type;
 	var->stackOffset          = in_stackOffset;
-	var->declaredAtProgramPos = 0;
+	var->declaredAtProgramPos = (asUINT)-1;
 	scriptData->variables.PushLast(var);
 }
 
