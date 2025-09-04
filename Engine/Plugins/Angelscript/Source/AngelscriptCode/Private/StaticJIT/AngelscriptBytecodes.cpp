@@ -2478,7 +2478,7 @@ IMPL_BYTECODE_BEGIN(asBC_SwapPtr)
 
 			int32 TempOffset = Expr1.OffsetOnStack;
 			Expr1.OffsetOnStack = Expr2.OffsetOnStack;
-			Expr2.OffsetOnStack = Expr1.OffsetOnStack;
+			Expr2.OffsetOnStack = TempOffset;
 		}
 		else
 		{
