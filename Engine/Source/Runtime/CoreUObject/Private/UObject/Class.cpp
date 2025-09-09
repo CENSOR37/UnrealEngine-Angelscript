@@ -1084,9 +1084,9 @@ void UStruct::Link(FArchive& Ar, bool bRelinkExistingProperties)
 		}
 
 		const UClass* OwnerClass = Property->GetOwnerClass();
-// END HAZE FIX
+// AS FIX(LV): Treat angelscript properties the same as C++ properties for destruction purposes
 		bool bOwnedByNativeClass = OwnerClass && (OwnerClass->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) || OwnerClass->bIsScriptClass);
-// END HAZE FIX
+// END AS FIX
 		bool bShouldHandleFinishDestroy = Property->ContainsFinishDestroy(EncounteredStructProps);
 
 		if ((!Property->HasAnyPropertyFlags(CPF_IsPlainOldData | CPF_NoDestructor)

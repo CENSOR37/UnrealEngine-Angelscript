@@ -2661,7 +2661,9 @@ void UObject::DestroyNonNativeProperties()
 
 	for (FProperty* P = GetClass()->DestructorLink; P; P = P->DestructorLinkNext)
 	{
-		if (!P->GetOwnerClass()->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic))
+// AS FIX(LV): Treat angelscript properties the same as C++ properties for destruction purposes
+		if (!P->GetOwnerClass()->HasAnyClassFlags(CLASS_Native | CLASS_Intrinsic) && !P->GetOwnerClass()->bIsScriptClass)
+// END AS FIX
 		{
 			// Non-native value, destroy.
 			P->DestroyValue_InContainer(this);
