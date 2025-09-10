@@ -4228,7 +4228,19 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 						Type.UnrealProperty = Property;
 					}
 
-					Append(Properties, Property->GetName(), Property->GetOffset_ForUFunction(), Type);
+					if (Property->ArrayDim == 1)
+					{
+						Append(Properties, Property->GetName(), Property->GetOffset_ForUFunction(), Type);
+					}
+					else
+					{
+						int32 ElementSize = Property->GetElementSize();
+						for (int32 i = 0; i < Property->ArrayDim; ++i)
+						{
+							FString IndexedPropertyName = FString::Printf(TEXT("%s[%d]"), *Property->GetName(), i);
+							Append(Properties, IndexedPropertyName, Property->GetOffset_ForUFunction() + ElementSize*i, Type);
+						}
+					}
 				}
 			}
 		}
