@@ -2,6 +2,7 @@
 #include "AngelscriptManager.h"
 
 #include "Engine/CollisionProfile.h"
+#include "PhysicsEngine/PhysicsSettings.h"
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConfigEnums((int32)FAngelscriptBinds::EOrder::Early - 1, []
 {
@@ -47,4 +48,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConfigEnums((int32)FAngelscrip
 	EObjectTypeQuery_["PhysicsBody"] = (int32)Collision->ConvertToObjectType(ECC_PhysicsBody);
 	EObjectTypeQuery_["Vehicle"] = (int32)Collision->ConvertToObjectType(ECC_Vehicle);
 	EObjectTypeQuery_["Destructible"] = (int32)Collision->ConvertToObjectType(ECC_Destructible);
+
+	auto EPhysicalSurface_ = FAngelscriptBinds::Enum("EPhysicalSurface");
+	for (auto& Surface : UPhysicsSettings::Get()->PhysicalSurfaces)
+	{
+		const FString BPName = Surface.Name.ToString().Replace(TEXT(" "), TEXT("_"));
+		EPhysicalSurface_[BPName] = (int32)Surface.Type;
+	}
 });
