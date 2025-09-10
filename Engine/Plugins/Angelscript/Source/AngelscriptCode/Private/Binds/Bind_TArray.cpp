@@ -1331,7 +1331,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::OpEquals", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Add(const T&in if_handle_then_const Value)", &FArrayOperations::Add);
+	TArray_.Method("void Add(const T&in Value)", &FArrayOperations::Add);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1364,11 +1364,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void Insert(const T&in if_handle_then_const Value, int32 __any_implicit_integer Index = 0)", &FArrayOperations::Insert);
+	TArray_.Method("void Insert(const T&in Value, int32 __any_implicit_integer Index = 0)", &FArrayOperations::Insert);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::Insert", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("bool AddUnique(const T&in if_handle_then_const Value)", &FArrayOperations::AddUnique);
+	TArray_.Method("bool AddUnique(const T&in Value)", &FArrayOperations::AddUnique);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TArray_, "FArrayOperations::AddUnique", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(

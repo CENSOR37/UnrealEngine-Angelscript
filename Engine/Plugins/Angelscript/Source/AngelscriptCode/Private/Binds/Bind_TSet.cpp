@@ -608,7 +608,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet((int32)FAngelscriptBinds:
 		return ValidateSetOperations(TemplateType, ErrorMessage);
 	});
 
-	TSet_.Method("void Add(const T&in if_handle_then_const Value)", &FAngelscriptSetBinds::Add);
+	TSet_.Method("void Add(const T&in Value)", &FAngelscriptSetBinds::Add);
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TSet_, "FAngelscriptSetBinds::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
