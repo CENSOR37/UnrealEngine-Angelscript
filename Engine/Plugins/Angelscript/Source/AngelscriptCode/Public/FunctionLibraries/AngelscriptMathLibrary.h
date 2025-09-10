@@ -919,6 +919,45 @@ public:
 	{
 		return ParentWorldRotation * ChildRelativeRotation;
 	}
+
+	/**
+	 * Make a delta rotation from angular velocity and delta time.
+	 *
+	 * NB: Equivalent to FQuat(AngularVelocity.Normal, AngularVelocity.Size * DeltaTime)
+	 * 
+	 * @param AngularVelocity A vector defining a rotation around an axis at a rotational speed around said axis.
+	 * @param DeltaTime The time we spend rotating at the angular velocity.
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FQuat MakeDeltaRotationFromAngularVelocity(const FVector& AngularVelocity, float DeltaTime)
+	{
+		if (DeltaTime < KINDA_SMALL_NUMBER)
+			return FQuat::Identity;
+
+		const float AngularSpeed = AngularVelocity.Size();
+		if (AngularSpeed < KINDA_SMALL_NUMBER)
+			return FQuat::Identity;
+
+		const FVector Axis = AngularVelocity / AngularSpeed;
+		const float Angle = AngularSpeed * DeltaTime;
+		return FQuat(Axis, Angle);
+	}
+
+	/**
+	 * Make an angular velocity vector from a delta rotation and delta time.
+	 *
+	 * NB: Equivalent to DeltaRotation.Axis * (DeltaRotation.Angle / DeltaTime))
+	 */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
+	static FVector MakeAngularVelocityFromDeltaRotation(const FQuat& DeltaRotation, float DeltaTime)
+	{
+		if (DeltaTime < KINDA_SMALL_NUMBER)
+			return FVector::ZeroVector;
+
+		const FVector Axis = DeltaRotation.GetRotationAxis();
+		const float Angle = DeltaRotation.GetAngle();
+		return Axis * (Angle / DeltaTime);
+	}
 };
 
 UCLASS(Meta = (ScriptName = "FRotator"))
