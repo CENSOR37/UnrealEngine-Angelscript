@@ -27,7 +27,7 @@ public:
 	 * @param CallingContext optional name of the module or method calling CreateAsset() - this is passed to the factory
 	 * @return the new asset or nullptr if it fails
 	 */
-	UFUNCTION(ScriptCallable)
+	UFUNCTION(ScriptCallable, Meta = (DeterminesOutputType = "AssetClass"))
 	static UObject* CreateAsset(const FString& AssetName, const FString& PackagePath, UClass* AssetClass, UFactory* Factory = nullptr, FName CallingContext = NAME_None)
 	{
 		FAssetToolsModule& AssetToolsModule = FModuleManager::Get().LoadModuleChecked<FAssetToolsModule>("AssetTools");
