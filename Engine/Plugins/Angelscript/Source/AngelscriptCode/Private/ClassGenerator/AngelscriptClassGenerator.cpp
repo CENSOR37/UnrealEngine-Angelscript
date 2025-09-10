@@ -2359,6 +2359,17 @@ void FAngelscriptClassGenerator::PerformReload(bool bFullReload)
 						ClassData.ReplacedClass->ScriptTypePtr = nullptr;
 						ClassData.ReplacedClass->ConstructFunction = nullptr;
 						ClassData.ReplacedClass->DefaultsFunction = nullptr;
+
+						// The old UFunction objects should have their ScriptFunction nulled out,
+						// so if something accidentally calls something on an old class the editor won't crash
+						for (auto& Elem : ClassData.ReplacedClass->GetFunctionMap())
+						{
+							UASFunction* Function = Cast<UASFunction>(Elem.Value);
+							if (Function == nullptr)
+								continue;
+
+							Function->ScriptFunction = nullptr;
+						}
 					}
 					else if (ClassData.ReplacedStruct != nullptr)
 					{
