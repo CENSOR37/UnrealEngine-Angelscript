@@ -5584,6 +5584,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	//-------------------------------
 	// Join the code pieces
+	bc->Block(true);
 	bc->AddCode(&initBC);
 	bc->InstrDWORD(asBC_JMP, conditionLabel);
 
@@ -5630,6 +5631,7 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	}
 
 	RemoveVariableScope();
+	bc->Block(false);
 
 	UndoInitializedVariables(BlockInitializedVariables);
 	bRecordInitializedVariables = bPrevRecordInitializedVariables;
