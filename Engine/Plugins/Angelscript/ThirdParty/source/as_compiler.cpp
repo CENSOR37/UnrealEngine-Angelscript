@@ -634,8 +634,10 @@ bool asCCompiler::AreAllTemplateSubtypesCovariant(const asCDataType& to, const a
 
 	for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
 	{
-		const asCDataType& fromSubType = fromInstance->templateSubTypes[i];
-		const asCDataType& toSubType = toInstance->templateSubTypes[i];
+		asCDataType fromSubType = fromInstance->templateSubTypes[i];
+		asCDataType toSubType = toInstance->templateSubTypes[i];
+		if (toSubType.IsHandleToConst())
+			fromSubType.MakeHandleToConst(true);
 
 		if (toSubType.IsEqualExceptTypeInfo(fromSubType))
 		{
@@ -682,8 +684,10 @@ bool asCCompiler::AreTemplateTypesWithFailedCovariance(const asCDataType& to, co
 
 	for (int i = 0, Count = toInstance->templateSubTypes.GetLength(); i < Count; ++i)
 	{
-		const asCDataType& fromSubType = fromInstance->templateSubTypes[i];
-		const asCDataType& toSubType = toInstance->templateSubTypes[i];
+		asCDataType fromSubType = fromInstance->templateSubTypes[i];
+		asCDataType toSubType = toInstance->templateSubTypes[i];
+		if (toSubType.IsHandleToConst())
+			fromSubType.MakeHandleToConst(true);
 
 		if (toSubType.IsEqualExceptTypeInfo(fromSubType))
 		{
