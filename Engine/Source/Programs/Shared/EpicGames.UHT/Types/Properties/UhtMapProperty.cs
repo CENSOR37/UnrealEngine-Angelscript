@@ -61,17 +61,11 @@ namespace EpicGames.UHT.Types
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
 			ValueProperty.PropertyFlags &= EPropertyFlags.PropagateKeepInInner | EPropertyFlags.PropagateToMapValue;
-// AS FIX(LV): Angelscript-specific property flags
-			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
-// END AS FIX
 			ValueProperty.Outer = this;
 			ValueProperty.MetaData.Clear();
 			KeyProperty.SourceName = $"{SourceName}_Key";
 			KeyProperty.EngineName = $"{EngineName}_Key";
 			KeyProperty.PropertyFlags &= EPropertyFlags.PropagateKeepInInner | EPropertyFlags.PropagateToMapKey;
-// AS FIX(LV): Angelscript-specific property flags
-			KeyProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
-// END AS FIX
 			KeyProperty.Outer = this;
 			KeyProperty.MetaData.Clear();
 
@@ -97,9 +91,6 @@ namespace EpicGames.UHT.Types
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.MetaData.Clear();
 					ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToMapValue);
-// AS FIX(LV): Angelscript-specific property flags
-					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
-// END AS FIX
 
 					UpdateCaps();
 					PropagateFlagsFromInnerAndHandlePersistentInstanceMetadata(this, null, KeyProperty);

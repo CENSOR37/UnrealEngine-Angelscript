@@ -834,7 +834,7 @@ namespace EpicGames.UHT.Types
 			PropertyCategory = parentPropertySettings.PropertyCategory;
 			PropertyFlags = parentPropertySettings.PropertyFlags;
 // AS FIX(LV): Angelscript-specific property flags
-			AngelscriptPropertyFlags = parentPropertySettings.AngelscriptPropertyFlags;
+			AngelscriptPropertyFlags = EAngelscriptPropertyFlags.None;
 // END AS FIX
 			DisallowPropertyFlags = parentPropertySettings.DisallowPropertyFlags;
 			PropertyExportFlags = UhtPropertyExportFlags.Public;

@@ -1341,8 +1341,6 @@ namespace EpicGames.Core
 		RuntimeGenerated				= 0x0008,
 		WorldContext					= 0x0010,
 		ConstTemplateArg				= 0x0020,
-
-		PropagateToInner = CppEnumAsByte,
 	};
 // END AS FIX
 

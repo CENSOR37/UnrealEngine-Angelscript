@@ -45,9 +45,6 @@ namespace EpicGames.UHT.Types
 			{
 				MetaData.Add(UhtNames.NativeConstTemplateArg, "");
 				ValueProperty.MetaData.Remove(UhtNames.NativeConst);
-				// HAZE FIX(josh@envarstudio.com): Workaround for editor-only metadata
-				AngelscriptPropertyFlags |= EAngelscriptPropertyFlags.ConstTemplateArg;
-				// END HAZE FIX
 			}
 
 			PropertyCaps |= UhtPropertyCaps.PassCppArgsByRef | UhtPropertyCaps.SupportsRigVM | UhtPropertyCaps.IsRigVMArray;
@@ -57,9 +54,6 @@ namespace EpicGames.UHT.Types
 			ValueProperty.SourceName = SourceName;
 			ValueProperty.EngineName = EngineName;
 			ValueProperty.PropertyFlags = (ValueProperty.PropertyFlags & EPropertyFlags.PropagateKeepInInner) | (PropertyFlags & EPropertyFlags.PropagateToArrayInner);
-// AS FIX(LV): Angelscript-specific property flags
-			ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
-// END AS FIX
 			ValueProperty.Outer = this;
 			ValueProperty.MetaData.Clear();
 		}
@@ -74,9 +68,6 @@ namespace EpicGames.UHT.Types
 					PropertyFlags |= ResolveAndReturnNewFlags(ValueProperty, phase);
 					MetaData.Add(ValueProperty.MetaData);
 					ValueProperty.PropertyFlags = PropertyFlags & EPropertyFlags.PropagateToArrayInner;
-// AS FIX(LV): Angelscript-specific property flags
-					ValueProperty.AngelscriptPropertyFlags = AngelscriptPropertyFlags & EAngelscriptPropertyFlags.PropagateToInner;
-// END AS FIX
 					ValueProperty.MetaData.Clear();
 					PropagateFlagsFromInnerAndHandlePersistentInstanceMetadata(this, MetaData, ValueProperty);
 					UpdateCaps();
