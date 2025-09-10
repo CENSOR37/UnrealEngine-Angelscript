@@ -4231,12 +4231,17 @@ void asCContext::ExecuteNext()
 
 	case asBC_ThrowException:
 		{
+			m_regs.programPointer    = l_bc;
+			m_regs.stackPointer      = l_sp;
+			m_regs.stackFramePointer = l_fp;
+
 			int Type = asBC_WORDARG0(l_bc);
 			if (Type == 0)
 				SetInternalException("Invalid enum value passed to switch");
 			else
 				SetInternalException("Unknown exception");
-			l_bc++;
+
+			return;
 		}
 		break;
 
