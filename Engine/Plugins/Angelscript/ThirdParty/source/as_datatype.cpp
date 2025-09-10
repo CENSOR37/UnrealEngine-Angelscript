@@ -566,8 +566,6 @@ bool asCDataType::IsEqualExceptTypeInfo(const asCDataType &dt) const
 	if( (typeInfo == nullptr) != (dt.typeInfo == nullptr) ) return false;
 	if( isObjectHandle != dt.isObjectHandle ) return false;
 	if (isUnresolvedObject != dt.isUnresolvedObject) return false;
-	if( isObjectHandle )
-		if( isReadOnly != dt.isReadOnly ) return false;
 	if( isReference != dt.isReference ) return false;
 	if( isReadOnly != dt.isReadOnly ) return false;
 	if( isConstHandle != dt.isConstHandle ) return false;

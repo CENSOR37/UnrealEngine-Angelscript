@@ -396,6 +396,7 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 	if (NewClasses.Num() != 0)
 	{
 		IPlacementModeModule::Get().OnAllPlaceableAssetsChanged().Broadcast();
+		IPlacementModeModule::Get().OnPlaceableItemFilteringChanged().Broadcast();
 	}
 }
 

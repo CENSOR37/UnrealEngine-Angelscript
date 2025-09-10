@@ -9,6 +9,7 @@ DECLARE_MULTICAST_DELEGATE_OneParam(FOnAngelscriptPreprocessHook, struct FAngels
 DECLARE_MULTICAST_DELEGATE_TwoParams(FOnAngelscriptModifyClassDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnAngelscriptModifyFunctionDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>, TSharedPtr<FAngelscriptFunctionDesc>);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FOnAngelscriptModifyPropertyDefaults, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>, TSharedPtr<FAngelscriptPropertyDesc>);
+DECLARE_DELEGATE_RetVal_ThreeParams(bool, FAngelscriptShouldRemoveFunctionOutsideEditor, struct FAngelscriptPreprocessor&, TSharedPtr<FAngelscriptClassDesc>, TSharedPtr<FAngelscriptFunctionDesc>);
 
 struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 {
@@ -36,6 +37,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	static FOnAngelscriptModifyClassDefaults OnModifyClassDefaults;
 	static FOnAngelscriptModifyFunctionDefaults OnModifyFunctionDefaults;
 	static FOnAngelscriptModifyPropertyDefaults OnModifyPropertyDefaults;
+	static FAngelscriptShouldRemoveFunctionOutsideEditor ShouldRemoveFunctionOutsideEditor;
 
 	enum class EMacroType : uint8
 	{
@@ -61,6 +63,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 		int32 MacroEndPos = -1;
 		int32 FileLineNumber = -1;
 		int32 SubjectIndex = -1;
+		int32 FunctionEndChunkOffset = -1;
+		int32 FunctionEndLineNumber = -1;
 		bool bEditorOnly = false;
 	};
 
@@ -142,6 +146,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 		// Delegate declarations
 		TArray<FDelegateDesc> Delegates;
 
+		bool bEditorOnlyModule = false;
+
 		// Any asynchronous load we're doing on the file contents
 		volatile bool bLoadAsynchronous = false;
 		class IAsyncReadFileHandle* AsyncReadHandle = nullptr;
@@ -183,7 +189,9 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	void DetectEnum(FFile& File, FChunk& Chunk);
 
 	void ReplaceWithBlank(FChunk& Chunk, int32 StartPos, int32 EndPos);
+	void RemoveReplacementsInRange(FChunk& Chunk, int32 StartPos, int32 EndPos);
 	void ReplaceInChunk(FChunk& Chunk, int32 StartPos, int32 EndPos, const FString& Replacement);
+	void AddEditorOnlyLines(FFile& File, int32 StartLineNumber, int32 EndLineNumber);
 
 	void AnalyzeClasses(FFile& File);
 	void AnalyzeClasses(FFile& File, FChunk& Chunk);

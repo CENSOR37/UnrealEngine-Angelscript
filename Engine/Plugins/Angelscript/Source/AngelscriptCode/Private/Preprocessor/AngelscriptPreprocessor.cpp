@@ -32,6 +32,7 @@ FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 FOnAngelscriptModifyClassDefaults FAngelscriptPreprocessor::OnModifyClassDefaults;
 FOnAngelscriptModifyFunctionDefaults FAngelscriptPreprocessor::OnModifyFunctionDefaults;
 FOnAngelscriptModifyPropertyDefaults FAngelscriptPreprocessor::OnModifyPropertyDefaults;
+FAngelscriptShouldRemoveFunctionOutsideEditor FAngelscriptPreprocessor::ShouldRemoveFunctionOutsideEditor;
 
 FAngelscriptPreprocessor::FAngelscriptPreprocessor()
 {
@@ -100,6 +101,10 @@ void FAngelscriptPreprocessor::AddFile(const FString& RelativeFilename, const FS
 	File.Module = Module;
 	File.AbsoluteFilename = AbsoluteFilename;
 	File.RelativeFilename = RelativeFilename;
+
+#if WITH_EDITOR
+	File.bEditorOnlyModule = Module->ModuleName.StartsWith(TEXT("Editor.")) || Module->ModuleName.Contains(TEXT(".Editor."));
+#endif
 
 	if (bTreatAsDeleted)
 	{
@@ -1088,6 +1093,17 @@ void FAngelscriptPreprocessor::ReplaceWithBlank(FChunk& Chunk, int32 StartPos, i
 	}
 }
 
+void FAngelscriptPreprocessor::RemoveReplacementsInRange(FChunk& Chunk, int32 StartPos, int32 EndPos)
+{
+	for (int i = Chunk.Replacements.Num() - 1; i >= 0; --i)
+	{
+		if (Chunk.Replacements[i].StartPos >= StartPos && Chunk.Replacements[i].EndPos <= EndPos)
+		{
+			Chunk.Replacements.RemoveAt(i);
+		}
+	}
+}
+
 void FAngelscriptPreprocessor::ReplaceInChunk(FChunk& Chunk, int32 StartPos, int32 EndPos, const FString& Replacement)
 {
 	Chunk.Replacements.Add({StartPos, EndPos, Replacement});
@@ -1155,7 +1171,7 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 	FunctionDesc->FunctionName = Macro.Name;
 	FunctionDesc->ScriptFunctionName = Macro.Name;
 
-	if (Macro.bEditorOnly)
+	if (Macro.bEditorOnly || File.bEditorOnlyModule)
 		FunctionDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
 
 #if WITH_EDITOR
@@ -1407,6 +1423,29 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 			MacroError(File, Macro, FString::Printf(TEXT("Unknown function specifier %s on method %s::%s."),
 				*Spec.Name.ToString(), *ClassDesc->ClassName, *FunctionDesc->ScriptFunctionName));
 			bHasError = true;
+		}
+	}
+
+	bool bRemoveFunctionOutsideEditor = false;
+	if (ShouldRemoveFunctionOutsideEditor.IsBound())
+		bRemoveFunctionOutsideEditor = ShouldRemoveFunctionOutsideEditor.Execute(*this, ClassDesc, FunctionDesc);
+
+	if (bRemoveFunctionOutsideEditor)
+	{
+		if (!FAngelscriptManager::bUseEditorScripts)
+		{
+			// Remove the function entirely if we aren't using editor scripts
+			ClassDesc->Methods.Remove(FunctionDesc);
+			ReplaceWithBlank(Chunk, Macro.MacroStartPos, Macro.FunctionEndChunkOffset);
+			RemoveReplacementsInRange(Chunk, Macro.MacroStartPos, Macro.FunctionEndChunkOffset);
+			return;
+		}
+		else
+		{
+			// Need to add the lines that the function is on as an editor-only block,
+			// so the compiler knows to treat the code as editor-only
+			AddEditorOnlyLines(File, Macro.FileLineNumber, Macro.FunctionEndLineNumber);
+			FunctionDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
 		}
 	}
 
@@ -2744,6 +2783,7 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 
 	int32 ScopeCount = 0;
 	int32 ClassExitScope = 0;
+	int32 FunctionExitScope = -1;
 	int32 BracketCount = 0;
 	int32 MacroExitScope = -1;
 	int32 PrevCommentStart = -1;
@@ -2910,6 +2950,12 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				StartOfType -= 1;
 
 			ParsingMacro.SubjectType = File.RawCode.Mid(StartOfType+1, EndOfType - StartOfType).TrimStartAndEnd();
+		}
+
+		// Function macros want to know where the end of the function block is, so record that
+		if (ParsingMacro.Type == EMacroType::Function)
+		{
+			FunctionExitScope = ScopeCount;
 		}
 
 		PendingMacros.Add(ParsingMacro);
@@ -3476,6 +3522,12 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 				SubmitChunk(true);
 				ChunkLine = LineNumber;
 				ChunkType = EChunkType::Global;
+			}
+			if (FunctionExitScope != -1 && ScopeCount == FunctionExitScope)
+			{
+				PendingMacros.Last().FunctionEndChunkOffset = ChunkEnd + 1 - ChunkStart;
+				PendingMacros.Last().FunctionEndLineNumber = LineNumber;
+				FunctionExitScope = -1;
 			}
 		break;
 		case '/':
@@ -4093,4 +4145,11 @@ void FAngelscriptPreprocessor::StripCommentsFromLine(FString& Line)
 			}
 		}
 	}
+}
+
+void FAngelscriptPreprocessor::AddEditorOnlyLines(FFile& File, int32 StartLineNumber, int32 EndLineNumber)
+{
+#if WITH_EDITOR
+	File.Module->EditorOnlyBlockLines.Add(TPair<int,int>(StartLineNumber, EndLineNumber));
+#endif
 }
