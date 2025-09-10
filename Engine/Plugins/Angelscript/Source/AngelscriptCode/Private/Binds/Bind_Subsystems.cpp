@@ -121,4 +121,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 		}
 #endif
 	}
+
+#if WITH_EDITOR
+	// Add meta tag to base subsystem class to prevent blueprints from being made of angelscript subsystem classes
+	USubsystem::StaticClass()->SetMetaData(TEXT("NoBlueprintsOfChildren"), TEXT(""));
+#endif
 });

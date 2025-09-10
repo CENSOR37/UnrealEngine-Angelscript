@@ -3,7 +3,7 @@
 #include "Subsystems/LocalPlayerSubsystem.h"
 #include "ScriptLocalPlayerSubsystem.generated.h"
 
-UCLASS(Blueprintable, Abstract)
+UCLASS(NotBlueprintable, Abstract, Meta = (NoBlueprintsOfChildren))
 class ANGELSCRIPTCODE_API UScriptLocalPlayerSubsystem : public ULocalPlayerSubsystem
 {
 	GENERATED_BODY()

@@ -4,7 +4,7 @@
 #include "Subsystems/GameInstanceSubsystem.h"
 #include "ScriptGameInstanceSubsystem.generated.h"
 
-UCLASS(Blueprintable, Abstract)
+UCLASS(NotBlueprintable, Abstract, Meta = (NoBlueprintsOfChildren))
 class ANGELSCRIPTCODE_API UScriptGameInstanceSubsystem : public UGameInstanceSubsystem, public FTickableGameObject
 {
 	GENERATED_BODY()

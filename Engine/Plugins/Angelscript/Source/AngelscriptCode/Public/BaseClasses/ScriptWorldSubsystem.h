@@ -5,7 +5,7 @@
 #include "Subsystems/WorldSubsystem.h"
 #include "ScriptWorldSubsystem.generated.h"
 
-UCLASS(Blueprintable, Abstract)
+UCLASS(NotBlueprintable, Abstract, Meta = (NoBlueprintsOfChildren))
 class ANGELSCRIPTCODE_API UScriptWorldSubsystem : public UWorldSubsystem, public FTickableGameObject
 {
 	GENERATED_BODY()

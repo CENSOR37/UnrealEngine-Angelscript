@@ -4,7 +4,7 @@
 #include "Subsystems/EngineSubsystem.h"
 #include "ScriptEngineSubsystem.generated.h"
 
-UCLASS(Blueprintable, Abstract)
+UCLASS(NotBlueprintable, Abstract, Meta = (NoBlueprintsOfChildren))
 class ANGELSCRIPTCODE_API UScriptEngineSubsystem : public UEngineSubsystem, public FTickableGameObject
 {
 	GENERATED_BODY()

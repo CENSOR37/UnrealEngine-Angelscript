@@ -70,6 +70,7 @@ extern UFunction* GetBlueprintEventByScriptName(UClass* Class, const FString& Sc
 static const FName NAME_ExposeOnSpawn(TEXT("ExposeOnSpawn"));
 static const FName NAME_EditFixedSize(TEXT("EditFixedSize"));
 static const FName NAME_DisplayName(TEXT("DisplayName"));
+static const FName NAME_NoBlueprintsOfChildren(TEXT("NoBlueprintsOfChildren"));
 static const FName NAME_Evt_ScriptName(TEXT("ScriptName"));
 static const FName NAME_AllowPrivateAccess(TEXT("AllowPrivateAccess"));
 static const FName NAME_Meta_EditorOnly(TEXT("EditorOnly"));
@@ -3148,8 +3149,16 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 	if (!ClassDesc->bIsStaticsClass)
 	{
-		NewClass->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
-		NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
+		if (!SuperClass->HasMetaDataHierarchical(NAME_NoBlueprintsOfChildren))
+		{
+			NewClass->SetMetaData(TEXT("BlueprintType"), TEXT("true"));
+			NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("true"));
+		}
+		else
+		{
+			NewClass->SetMetaData(TEXT("IsBlueprintBase"), TEXT("false"));
+			NewClass->RemoveMetaData(TEXT("Blueprintable"));
+		}
 	}
 
 	if (!ClassDesc->Meta.Contains("DisplayName"))
