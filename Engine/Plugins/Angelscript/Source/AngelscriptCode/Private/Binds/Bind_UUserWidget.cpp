@@ -192,6 +192,22 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 		}
 	});
 
+	FPaintContext_.Method("void DrawRotatedBox(const FVector2D& Position, const FVector2D& Size, float32 Angle, const FSlateBrush& Brush, const FLinearColor& TintColor = FLinearColor::White)",
+	[](FPaintContext& PaintContext, const FVector2D& Position, const FVector2D& Size, float Angle, const FSlateBrush& Brush, const FLinearColor& TintColor)
+	{
+		PaintContext.MaxLayer++;
+		FSlateDrawElement::MakeRotatedBox(
+			PaintContext.OutDrawElements,
+			PaintContext.MaxLayer,
+			PaintContext.AllottedGeometry.ToPaintGeometry(FVector2f(Size), FSlateLayoutTransform(FVector2f(Position))),
+			&Brush,
+			ESlateDrawEffect::None,
+			Angle,
+			TOptional<FVector2f>(),
+			FSlateDrawElement::RelativeToElement,
+			PaintContext.WidgetStyle.GetColorAndOpacityTint() * TintColor * Brush.TintColor.GetColor(PaintContext.WidgetStyle));
+	});
+
 	FPaintContext_.Method("void DrawLine(const FVector2D& PositionA, const FVector2D& PositionB, const FLinearColor& Color, float32 Thickness = 1.f, bool bAntiAlias = true)",
 	[](FPaintContext& PaintContext, const FVector2D& PositionA, const FVector2D& PositionB, const FLinearColor& Color, float Thickness, bool bAntiAlias)
 	{
