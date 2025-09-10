@@ -56,6 +56,18 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
 	EScriptEditorMenuExtensionOrder ExtensionOrder = EScriptEditorMenuExtensionOrder::After;
 
+	// For tool menus, the position within the section to insert
+	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
+	EToolMenuInsertType ToolMenuInsertType = EToolMenuInsertType::Default;
+
+	// For tool menus, the alignment of the section within the parent
+	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
+	EToolMenuSectionAlign ToolMenuSectionAlign = EToolMenuSectionAlign::Default;
+
+	// For tool menus, which element to insert relative to
+	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
+	FName ToolMenuInsertPosition;
+
 	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
 	FText MenuSectionHeader;
 

@@ -135,7 +135,32 @@ void UScriptEditorMenuExtension::CallFunctionOnSelection(UFunction* Function, FE
 const static FName NAME_EXT_EditorIcon(TEXT("EditorIcon"));
 const static FName NAME_EXT_ActionCanExecute(TEXT("ActionCanExecute"));
 const static FName NAME_EXT_ActionIsVisible(TEXT("ActionIsVisible"));
+const static FName NAME_EXT_ActionIsChecked(TEXT("ActionIsChecked"));
+const static FName NAME_EXT_ActionType(TEXT("ActionType"));
 const static FName NAME_EXT_EditorButtonStyle(TEXT("EditorButtonStyle"));
+const static FName NAME_EXT_ToolbarLabel(TEXT("ToolbarLabel"));
+
+static EUserInterfaceActionType GetExtensionActionType(UFunction* Function)
+{
+	if (Function->HasMetaData(NAME_EXT_ActionType))
+	{
+		const FString& ActionType = Function->GetMetaData(NAME_EXT_ActionType);
+		if (ActionType == TEXT("None"))
+			return EUserInterfaceActionType::None;
+		else if (ActionType == TEXT("Button"))
+			return EUserInterfaceActionType::Button;
+		else if (ActionType == TEXT("ToggleButton"))
+			return EUserInterfaceActionType::ToggleButton;
+		else if (ActionType == TEXT("RadioButton"))
+			return EUserInterfaceActionType::RadioButton;
+		else if (ActionType == TEXT("Check"))
+			return EUserInterfaceActionType::Check;
+		else if (ActionType == TEXT("CollapsedButton"))
+			return EUserInterfaceActionType::CollapsedButton;
+	}
+
+	return EUserInterfaceActionType::Button;
+}
 
 void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, UFunction* Function, FExtenderSelection Selection) const
 {
@@ -143,8 +168,12 @@ void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, U
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
+	FText DisplayName = Function->GetDisplayNameText();
+	if (Function->HasMetaData(NAME_EXT_ToolbarLabel))
+		DisplayName = FText::FromString(Function->GetMetaData(NAME_EXT_ToolbarLabel));
+
 	MenuBuilder.AddMenuEntry(
-		Function->GetDisplayNameText(),
+		DisplayName,
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
 		CreateUIAction(Function, Selection)
@@ -157,12 +186,17 @@ void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection,
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
+	FText DisplayName = Function->GetDisplayNameText();
+	if (Function->HasMetaData(NAME_EXT_ToolbarLabel))
+		DisplayName = FText::FromString(Function->GetMetaData(NAME_EXT_ToolbarLabel));
+
 	MenuSection.AddMenuEntry(
 		Function->GetFName(),
-		Function->GetDisplayNameText(),
+		DisplayName,
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
-		CreateToolUIAction(Function, Selection)
+		CreateToolUIAction(Function, Selection),
+		GetExtensionActionType(Function)
 	);
 }
 
@@ -172,12 +206,17 @@ void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection
 	if (IconName.IsEmpty())
 		IconName = TEXT("GraphEditor.Event_16x");
 
+	FText DisplayName = Function->GetDisplayNameText();
+	if (Function->HasMetaData(NAME_EXT_ToolbarLabel))
+		DisplayName = FText::FromString(Function->GetMetaData(NAME_EXT_ToolbarLabel));
+
 	auto Entry = FToolMenuEntry::InitToolBarButton(
 		Function->GetFName(),
 		CreateToolUIAction(Function, Selection),
-		Function->GetDisplayNameText(),
+		DisplayName,
 		Function->GetToolTipText(),
-		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName))
+		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
+		GetExtensionActionType(Function)
 	);
 
 	FString StyleName = Function->GetMetaData(NAME_EXT_EditorButtonStyle);
@@ -262,6 +301,30 @@ FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function
 				bool bReturnValue = false;
 				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
 				return bReturnValue;
+			});
+	}
+
+	FString IsChecked = Function->GetMetaData(NAME_EXT_ActionIsChecked);
+	if (!IsChecked.IsEmpty())
+	{
+		Action.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(IsChecked)](const FToolMenuContext& Context) -> ECheckBoxState
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return ECheckBoxState::Unchecked;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return ECheckBoxState::Unchecked;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return ECheckBoxState::Unchecked;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
 			});
 	}
 
@@ -1022,7 +1085,12 @@ void UScriptEditorMenuExtension::RegisterExtensions()
 			if (SectionHeader.IsEmpty())
 				SectionHeader = CDO->GetClass()->GetDisplayNameText();
 
-			FToolMenuSection& Section = Menu->AddSection(Registered.SectionName, SectionHeader);
+			FToolMenuInsert InsertPosition;
+			InsertPosition.Position = CDO->ToolMenuInsertType;
+			InsertPosition.Name = CDO->ToolMenuInsertPosition;
+
+			FToolMenuSection& Section = Menu->AddSection(Registered.SectionName, SectionHeader, InsertPosition);
+			Section.Alignment = CDO->ToolMenuSectionAlign;
 			Section.AddDynamicEntry(Registered.SectionName, FNewToolMenuSectionDelegate::CreateLambda([CDO, Menu](FToolMenuSection& DynamicSection)
 			{
 				bool bIsMenu = (Menu->MenuType == EMultiBoxType::MenuBar) || (Menu->MenuType == EMultiBoxType::Menu);
