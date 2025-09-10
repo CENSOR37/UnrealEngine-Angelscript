@@ -561,6 +561,121 @@ struct FAngelscriptMapIteratorType : public FAngelscriptType
 		return TEXT("TMapIterator");
 	}
 
+	int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return sizeof(FMapIterator);
+	}
+
+	int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const
+	{
+		return alignof(FMapIterator);
+	}
+	
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+		Value.Usage = Usage;
+		Value.Usage.TypeIndex = 0;
+		Value.Address = Address;
+		Value.bHasMembers = true;
+		Value.Type = Usage.GetAngelscriptDeclaration();
+		
+		if (Usage.SubTypes.Num() == 2)
+		{
+			const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+			const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+			Value.Value = FString::Printf(
+				TEXT("%s → %s"),
+				*KeyType.GetAngelscriptDeclaration(),
+				*ValueType.GetAngelscriptDeclaration()
+			);
+		}
+		
+		return true;
+	}
+
+	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
+	{
+		if (Usage.SubTypes.Num() != 2)
+			return false;
+
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+
+		if (MapIterator.Map == nullptr)
+			return false;
+
+		int32 MapIndex = MapIterator.Index;
+		if (!MapIterator.Map->IsValidIndex(MapIndex))
+			return false;
+
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+		FMapOperations Ops(KeyType, ValueType);
+		
+		void* KeyPtr = Ops.GetKey(*MapIterator.Map, MapIndex);
+		void* ValuePtr = Ops.GetValue(*MapIterator.Map, MapIndex);
+
+		FDebuggerValue KeyValue;
+		if (KeyType.GetDebuggerValue(KeyPtr, KeyValue))
+		{
+			KeyValue.Name = TEXT("Key");
+			Scope.Values.Add(MoveTemp(KeyValue));
+		}
+
+		FDebuggerValue ElemValue;
+		if (ValueType.GetDebuggerValue(ValuePtr, ElemValue))
+		{
+			ElemValue.Name = TEXT("Value");
+			Scope.Values.Add(MoveTemp(ElemValue));
+		}
+
+		return true;
+	}
+
+	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
+	{
+		if (Usage.SubTypes.Num() != 2)
+			return false;
+
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+
+		if (MapIterator.Map == nullptr)
+			return false;
+
+		int32 MapIndex = MapIterator.Index;
+		if (!MapIterator.Map->IsValidIndex(MapIndex))
+			return false;
+
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+		FMapOperations Ops(KeyType, ValueType);
+		
+		if (Member == TEXT("Key"))
+		{
+			void* KeyPtr = Ops.GetKey(*MapIterator.Map, MapIndex);
+			if (KeyType.GetDebuggerValue(KeyPtr, Value))
+			{
+				Value.Name = TEXT("Key");
+				return true;
+			}
+
+			return false;
+		}
+		else if (Member == TEXT("Value"))
+		{
+			void* ValuePtr = Ops.GetValue(*MapIterator.Map, MapIndex);
+			if (ValueType.GetDebuggerValue(ValuePtr, Value))
+			{
+				Value.Name = TEXT("Value");
+				return true;
+			}
+
+			return false;
+		}
+		
+		return false;
+	}
+	
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.TemplateObjectForm = TEXT("FMapIterator");
@@ -575,6 +690,121 @@ struct FAngelscriptMapConstIteratorType : public FAngelscriptType
 		return TEXT("TMapConstIterator");
 	}
 
+	int32 GetValueSize(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return sizeof(FMapIterator);
+	}
+
+	int32 GetValueAlignment(const FAngelscriptTypeUsage& Usage) const
+	{
+		return alignof(FMapIterator);
+	}
+	
+	bool GetDebuggerValue(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerValue& Value) const override
+	{
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+		Value.Usage = Usage;
+		Value.Usage.TypeIndex = 0;
+		Value.Address = Address;
+		Value.bHasMembers = true;
+		Value.Type = Usage.GetAngelscriptDeclaration();
+
+		if (Usage.SubTypes.Num() == 2)
+		{
+			const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+			const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+			Value.Value = FString::Printf(
+				TEXT("const %s → %s"),
+				*KeyType.GetAngelscriptDeclaration(),
+				*ValueType.GetAngelscriptDeclaration()
+			);
+		}
+
+		return true;
+	}
+
+	bool GetDebuggerScope(const FAngelscriptTypeUsage& Usage, void* Address, struct FDebuggerScope& Scope) const override
+	{
+		if (Usage.SubTypes.Num() != 2)
+			return false;
+
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+
+		if (MapIterator.Map == nullptr)
+			return false;
+
+		int32 MapIndex = MapIterator.Index;
+		if (!MapIterator.Map->IsValidIndex(MapIndex))
+			return false;
+
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+		FMapOperations Ops(KeyType, ValueType);
+		
+		void* KeyPtr = Ops.GetKey(*MapIterator.Map, MapIndex);
+		void* ValuePtr = Ops.GetValue(*MapIterator.Map, MapIndex);
+
+		FDebuggerValue KeyValue;
+		if (KeyType.GetDebuggerValue(KeyPtr, KeyValue))
+		{
+			KeyValue.Name = TEXT("Key");
+			Scope.Values.Add(MoveTemp(KeyValue));
+		}
+
+		FDebuggerValue ElemValue;
+		if (ValueType.GetDebuggerValue(ValuePtr, ElemValue))
+		{
+			ElemValue.Name = TEXT("Value");
+			Scope.Values.Add(MoveTemp(ElemValue));
+		}
+
+		return true;
+	}
+
+	bool GetDebuggerMember(const FAngelscriptTypeUsage& Usage, void* Address, const FString& Member, struct FDebuggerValue& Value) const override
+	{
+		if (Usage.SubTypes.Num() != 2)
+			return false;
+
+		FMapIterator& MapIterator = Usage.ResolvePrimitive<FMapIterator>(Address);
+
+		if (MapIterator.Map == nullptr)
+			return false;
+
+		int32 MapIndex = MapIterator.Index;
+		if (!MapIterator.Map->IsValidIndex(MapIndex))
+			return false;
+
+		const FAngelscriptTypeUsage& KeyType = Usage.SubTypes[0];
+		const FAngelscriptTypeUsage& ValueType = Usage.SubTypes[1];
+		FMapOperations Ops(KeyType, ValueType);
+		
+		if (Member == TEXT("Key"))
+		{
+			void* KeyPtr = Ops.GetKey(*MapIterator.Map, MapIndex);
+			if (KeyType.GetDebuggerValue(KeyPtr, Value))
+			{
+				Value.Name = TEXT("Key");
+				return true;
+			}
+
+			return false;
+		}
+		else if (Member == TEXT("Value"))
+		{
+			void* ValuePtr = Ops.GetValue(*MapIterator.Map, MapIndex);
+			if (ValueType.GetDebuggerValue(ValuePtr, Value))
+			{
+				Value.Name = TEXT("Value");
+				return true;
+			}
+
+			return false;
+		}
+		
+		return false;
+	}
+	
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
 		OutCppForm.TemplateObjectForm = TEXT("FMapIterator");
