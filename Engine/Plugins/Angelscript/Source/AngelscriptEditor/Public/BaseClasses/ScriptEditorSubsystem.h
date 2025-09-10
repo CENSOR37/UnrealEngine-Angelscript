@@ -4,7 +4,7 @@
 #include "Editor.h"
 #include "ScriptEditorSubsystem.generated.h"
 
-UCLASS(Blueprintable, Abstract)
+UCLASS(NotBlueprintable, Abstract, Meta = (NoBlueprintsOfChildren))
 class ANGELSCRIPTEDITOR_API UScriptEditorSubsystem : public UEditorSubsystem
 {
 	GENERATED_BODY()
