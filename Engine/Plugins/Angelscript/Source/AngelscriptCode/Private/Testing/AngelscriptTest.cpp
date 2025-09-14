@@ -287,6 +287,21 @@ public:
 	}
 
 	template<typename T>
+	FString AssertFailedCompare(
+		const FString& AssertMessage, const FString& CustomMessage, const T Left, const T Right)
+	{
+		FString ErrorMessage = FString::Printf(
+			TEXT("%s::%s\n%s\n Left: `%s`\nRight: `%s`"),
+			*TestNamespace, *TestFunctionName, *AssertMessage, *ToString(Left), *ToString(Right));
+
+		if (!CustomMessage.IsEmpty())
+		{
+			ErrorMessage += "\n" + CustomMessage;
+		}
+		return ErrorMessage;
+	}
+
+	template<typename T>
 	FString AssertFailed(
 		const FString& AssertMessage, const FString& CustomMessage, const T Value)
 	{
@@ -611,7 +626,7 @@ void FAngelscriptTest::AssertGreaterThan(const T Left, const T Right, const FStr
 {
 	if (UNLIKELY(Left <= Right))
 	{
-		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+		ReportErrorOnCurrentLine(Formatter->AssertFailedCompare(
 			TEXT("Assert failed (Left > Right)"),
 			Message, Left, Right));
 	}
@@ -622,7 +637,7 @@ void FAngelscriptTest::AssertGreaterThanOrEqual(const T Left, const T Right, con
 {
 	if (UNLIKELY(Left < Right))
 	{
-		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+		ReportErrorOnCurrentLine(Formatter->AssertFailedCompare(
 			TEXT("Assert failed (Left >= Right)"),
 			Message, Left, Right));
 	}
@@ -633,7 +648,7 @@ void FAngelscriptTest::AssertLessThan(const T Left, const T Right, const FString
 {
 	if (UNLIKELY(Left >= Right))
 	{
-		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+		ReportErrorOnCurrentLine(Formatter->AssertFailedCompare(
 			TEXT("Assert failed (Left < Right)"),
 			Message, Left, Right));
 	}
@@ -644,7 +659,7 @@ void FAngelscriptTest::AssertLessThanOrEqual(const T Left, const T Right, const 
 {
 	if (UNLIKELY(Left > Right))
 	{
-		ReportErrorOnCurrentLine(Formatter->AssertFailed(
+		ReportErrorOnCurrentLine(Formatter->AssertFailedCompare(
 			TEXT("Assert failed (Left <= Right)"),
 			Message, Left, Right));
 	}
