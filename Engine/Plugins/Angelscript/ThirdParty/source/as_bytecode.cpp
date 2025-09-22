@@ -1239,7 +1239,29 @@ void asCByteCode::Optimize()
 			}
 			// JMP +0 -> remove
 			else if( currOp == asBC_JMP && instrOp == asBC_LABEL && *(int*)&curr->arg == instr->wArg[0] )
-				instr = GoBack(DeleteInstruction(curr));
+			{
+				// Do not remove a JMP 0 if it is preceded by a JMPP, because that means the JMP
+				// is part of a switch statement's jump table and should be preserved.
+				bool isPartOfSwitch = false;
+				auto* prevInstr = instr->prev;
+				while (prevInstr != nullptr)
+				{
+					if (prevInstr->op == asBC_JMPP)
+					{
+						isPartOfSwitch = true;
+						break;
+					}
+					else if (prevInstr->op != asBC_JMP)
+					{
+						isPartOfSwitch = false;
+						break;
+					}
+					prevInstr = prevInstr->prev;
+				}
+
+				if (!isPartOfSwitch)
+					instr = GoBack(DeleteInstruction(curr));
+			}
 		}
 	}
 }
