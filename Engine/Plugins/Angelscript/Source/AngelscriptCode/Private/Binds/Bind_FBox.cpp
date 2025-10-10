@@ -95,6 +95,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 	FBox_.Method("bool IsInside( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInside, (const FVector&) const));
  	FBox_.Method("bool IsInsideOrOn( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOn, (const FVector&) const));
 	FBox_.Method("bool IsInside( const FBox& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInside, (const FBox&) const));
+	FBox_.Method("bool IsInsideOrOn( const FBox& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOn, (const FBox&) const));
 
 	FBox_.Method("bool IsInsideXY( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideXY, (const FVector&) const));
  	FBox_.Method("bool IsInsideOrOnXY( const FVector& In ) const", METHODPR_TRIVIAL(bool, FBox, IsInsideOrOnXY, (const FVector&) const));
