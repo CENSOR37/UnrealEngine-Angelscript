@@ -2,6 +2,8 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
+#include "GenericPlatform/GenericPlatformMisc.h"
+
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	{
@@ -14,5 +16,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FA
 		{
 			FGenericPlatformMisc::RequestExit(Force, *CallSite);
 		});
+		FAngelscriptBinds::BindGlobalFunction(
+			"FString GetEnvironmentVariable(const FString& VariableName)",
+			[](const FString& VariableName) {
+				return FGenericPlatformMisc::GetEnvironmentVariable(*VariableName);
+			}
+		);
 	}
 });
