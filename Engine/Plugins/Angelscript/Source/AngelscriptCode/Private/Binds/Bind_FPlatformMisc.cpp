@@ -2,24 +2,24 @@
 #include "AngelscriptType.h"
 #include "AngelscriptBinds.h"
 
-#include "GenericPlatform/GenericPlatformMisc.h"
+#include "HAL/PlatformMisc.h"
 
-AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGenericPlatformMisc((int32)FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlatformMisc((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	{
-		FAngelscriptBinds::FNamespace ns("FGenericPlatformMisc");
+		FAngelscriptBinds::FNamespace ns("FPlatformMisc");
 		FAngelscriptBinds::BindGlobalFunction("void RequestExit(bool Force)", [](bool Force)
 		{
-			FGenericPlatformMisc::RequestExit(Force, nullptr);
+			FPlatformMisc::RequestExit(Force, nullptr);
 		});
 		FAngelscriptBinds::BindGlobalFunction("void RequestExit(bool Force, const FString& CallSite)", [](bool Force, const FString& CallSite)
 		{
-			FGenericPlatformMisc::RequestExit(Force, *CallSite);
+			FPlatformMisc::RequestExit(Force, *CallSite);
 		});
 		FAngelscriptBinds::BindGlobalFunction(
 			"FString GetEnvironmentVariable(const FString& VariableName)",
 			[](const FString& VariableName) {
-				return FGenericPlatformMisc::GetEnvironmentVariable(*VariableName);
+				return FPlatformMisc::GetEnvironmentVariable(*VariableName);
 			}
 		);
 	}
