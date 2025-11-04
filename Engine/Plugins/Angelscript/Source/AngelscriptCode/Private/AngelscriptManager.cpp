@@ -968,7 +968,17 @@ void FAngelscriptManager::InitialCompile()
 				.OnClicked_Lambda([]() -> FReply
 				{
 					const FString ScriptPath = FPaths::ProjectDir() / TEXT("Script");
-					FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ScriptPath));
+					const FString VSCodeWorkspacePath =  ConfigSettings->VSCodeWorkspacePath;
+					FString ParamPath;
+					if (VSCodeWorkspacePath.IsEmpty())
+					{
+						ParamPath = ScriptPath;
+					}
+					else
+					{
+						ParamPath = FPaths::ProjectDir() / VSCodeWorkspacePath;
+					}
+					FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ParamPath));
 					return FReply::Handled();
 				});
 			

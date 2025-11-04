@@ -721,7 +721,17 @@ void FAngelscriptEditorModule::RegisterToolsMenuEntries()
 	{
 		// Open VS Code to the <Project>/Script directory
 		const FString ScriptPath = FPaths::ProjectDir() / TEXT("Script");
-		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ScriptPath));
+		const FString VSCodeWorkspacePath = FAngelscriptManager::ConfigSettings->VSCodeWorkspacePath;
+		FString ParamPath;
+		if (VSCodeWorkspacePath.IsEmpty())
+		{
+			ParamPath = ScriptPath;
+		}
+		else
+		{
+			ParamPath = FPaths::ProjectDir() / VSCodeWorkspacePath;
+		}
+		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ParamPath));
 	}));
 	
 	Section.AddMenuEntry("ASOpenCode",

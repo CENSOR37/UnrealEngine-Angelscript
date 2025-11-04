@@ -186,6 +186,14 @@ public:
 	bool bOpenFolderOnVSCodeSourceLinks = true;
 
 	/**
+	* Sets the path to the VS Code code-workspace file. Setting this will open the workspace. 
+	* This path must be relative to the project directory. 
+	* Setting this will disable the `bOpenFolderOnVSCodeSourceLinks` setting.
+	*/
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Editor")
+	FString VSCodeWorkspacePath = FString("");
+
+	/**
 	 * Throw an exception when calling a function that requires a World Context to be set, but the current object is not in a world.
 	 * Note: this error is only checked in editor for performance reasons.
 	 */

@@ -118,7 +118,12 @@ private:
 
 	void OpenVsCode(FString Params)
 	{
-		if (FAngelscriptManager::ConfigSettings->bOpenFolderOnVSCodeSourceLinks)
+		const FString VSCodeWorkspacePath = FAngelscriptManager::ConfigSettings->VSCodeWorkspacePath;
+		if (!VSCodeWorkspacePath.IsEmpty())
+		{
+			Params = FString::Printf(TEXT("\"%s\" %s"), *VSCodeWorkspacePath, *Params);
+		}
+		else if (FAngelscriptManager::ConfigSettings->bOpenFolderOnVSCodeSourceLinks)
 		{
 			const FString ScriptPath = FAngelscriptManager::Get().GetScriptRootDirectory();
 			Params = FString::Printf(TEXT("\"%s\" %s"), *ScriptPath, *Params);
