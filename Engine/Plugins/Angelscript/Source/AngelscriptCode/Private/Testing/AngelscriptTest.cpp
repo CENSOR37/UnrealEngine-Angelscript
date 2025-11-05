@@ -572,7 +572,7 @@ void FAngelscriptTest::AssertEquals(const FRotator Expected, const FRotator Actu
 	}
 }
 
-UE_DISABLE_OPTIMIZATION
+UE_DISABLE_OPTIMIZATION_SHIP
 template <typename T>
 void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const FString& Message)
 {
@@ -583,7 +583,7 @@ void FAngelscriptTest::AssertNotEquals(const T Expected, const T Actual, const F
 			Message, Expected, Actual));
 	}
 }
-UE_ENABLE_OPTIMIZATION
+UE_ENABLE_OPTIMIZATION_SHIP
 
 template <>
 void FAngelscriptTest::AssertNotEquals(const FVector Expected, const FVector Actual, const FString& Message)
