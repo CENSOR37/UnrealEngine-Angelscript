@@ -31,6 +31,7 @@
 
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SBorder.h"
+#include "Widgets/Input/SMultiLineEditableTextBox.h"
 
 #include "StartAngelscriptHeaders.h"
 #include "as_context.h"
@@ -987,7 +988,7 @@ void FAngelscriptManager::InitialCompile()
 				.ClientSize(FVector2D(800, 600))
 				.SizingRule(ESizingRule::UserSized);
 
-			auto PromptText = SNew(STextBlock);
+			TSharedPtr<SMultiLineEditableTextBox> PromptText;
 			PromptWindow->SetContent(
 				SNew(SBorder)
 				[
@@ -998,11 +999,9 @@ void FAngelscriptManager::InitialCompile()
 					.FillHeight(1.f)
 					.Padding(10.f)
 					[
-						SNew(SScrollBox)
-						+ SScrollBox::Slot()
-						[
-							PromptText
-						]
+						SAssignNew(PromptText, SMultiLineEditableTextBox)
+						.IsReadOnly(true)
+						.AutoWrapText(true)
 					]
 
 					// Open angelscript workspace button
@@ -1026,13 +1025,17 @@ void FAngelscriptManager::InitialCompile()
 
 				// Show an error and prompt for retry
 				FString CompileDiagnostics = FormatDiagnostics();
-				FString Message = FString::Printf(
+				auto Message = FText::FromString(FString::Printf(
 					TEXT("Angelscript code failed to compile at engine startup.\n")
 					TEXT("Various assets will not load correctly without working angelscript code.\n")
 					TEXT("\n\nPlease fix the errors and save the script files to proceed to open the editor.")
 					TEXT("\n\n%s"),
-					*CompileDiagnostics);
-				PromptText->SetText(FText::FromString(Message));
+					*CompileDiagnostics));
+				// Don't update if not changed to make selection possible
+				if (!PromptText->GetText().EqualTo(Message))
+				{
+					PromptText->SetText(Message);
+				}
 
 				// Make sure we detect hot reloads when we need them
 				CheckForHotReload(ECompileType::FullReload);
